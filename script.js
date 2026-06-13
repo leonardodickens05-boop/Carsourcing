@@ -16,13 +16,13 @@
     var emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
     if (!name || !emailOk || !message) {
-      note.textContent = "Please add your name, a valid email, and a short message.";
+      note.textContent = "Please add your name, a valid email, and a few details on your requirements.";
       note.className = "form-note error";
       return;
     }
 
     note.textContent =
-      "Thanks " + name + "! Your brief is on its way — we'll be in touch within one working day.";
+      "Thank you, " + name + ". Your enquiry has been received — one of our specialists will be in touch within one working day.";
     note.className = "form-note success";
     form.reset();
   });

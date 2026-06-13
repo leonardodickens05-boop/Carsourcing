@@ -1,10 +1,10 @@
-# Apex Auto Sourcing
+# Shipway Sourcing
 
-A simple two-page marketing website for a car sourcing company.
+A two-page marketing website for a luxury &amp; prestige car sourcing company.
 
 - **`index.html`** — Landing page: hero, what we do, how it works, why us, and a call to action.
 - **`contact.html`** — Contact page: phone, email, office address, opening hours, and an enquiry form.
-- **`styles.css`** — Shared styling (dark, modern theme, fully responsive).
+- **`styles.css`** — Shared styling (navy blue &amp; champagne-gold luxury theme, fully responsive).
 - **`script.js`** — Client-side validation + confirmation for the contact form.
 
 ## Running it
