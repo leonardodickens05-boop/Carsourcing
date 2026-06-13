@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Contact — Apex Auto Sourcing</title>
+  <meta name="description" content="Get in touch with Apex Auto Sourcing. Call, email, or send us your car brief and we'll start the search." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Sora:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <nav class="nav container">
+      <a href="index.html" class="brand">
+        <span class="brand-mark">A</span>
+        <span class="brand-name">Apex Auto Sourcing</span>
+      </a>
+      <div class="nav-links">
+        <a href="index.html">Home</a>
+        <a href="contact.html" class="active">Contact</a>
+        <a href="contact.html" class="btn btn-sm">Get started</a>
+      </div>
+    </nav>
+  </header>
+
+  <main>
+    <section class="page-hero">
+      <div class="container">
+        <p class="eyebrow">Contact us</p>
+        <h1>Let's find your perfect car</h1>
+        <p class="lead">
+          Tell us what you're looking for and we'll get back to you within one
+          working day. Prefer to talk it through? Give us a call.
+        </p>
+      </div>
+    </section>
+
+    <section class="section contact-section">
+      <div class="container contact-grid">
+        <!-- Contact details -->
+        <div class="contact-info">
+          <h2 class="section-title left">Get in touch</h2>
+          <ul class="contact-list">
+            <li>
+              <span class="contact-icon">📞</span>
+              <div>
+                <strong>Phone</strong>
+                <a href="tel:+441234567890">+44 1234 567 890</a>
+              </div>
+            </li>
+            <li>
+              <span class="contact-icon">✉️</span>
+              <div>
+                <strong>Email</strong>
+                <a href="mailto:hello@apexautosourcing.com">hello@apexautosourcing.com</a>
+              </div>
+            </li>
+            <li>
+              <span class="contact-icon">📍</span>
+              <div>
+                <strong>Office</strong>
+                <span>12 Carlton Mews<br />London, W1 4AB<br />United Kingdom</span>
+              </div>
+            </li>
+            <li>
+              <span class="contact-icon">🕒</span>
+              <div>
+                <strong>Opening hours</strong>
+                <span>Mon–Fri: 9am–6pm<br />Sat: 10am–4pm<br />Sun: Closed</span>
+              </div>
+            </li>
+          </ul>
+        </div>
+
+        <!-- Contact form -->
+        <div class="contact-form-wrap">
+          <form class="contact-form" id="contactForm" novalidate>
+            <h2 class="form-title">Send us your brief</h2>
+            <div class="field">
+              <label for="name">Name</label>
+              <input type="text" id="name" name="name" placeholder="Your full name" required />
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="email">Email</label>
+                <input type="email" id="email" name="email" placeholder="you@example.com" required />
+              </div>
+              <div class="field">
+                <label for="phone">Phone</label>
+                <input type="tel" id="phone" name="phone" placeholder="Optional" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="budget">Budget</label>
+                <input type="text" id="budget" name="budget" placeholder="e.g. £15,000" />
+              </div>
+              <div class="field">
+                <label for="car">Car you have in mind</label>
+                <input type="text" id="car" name="car" placeholder="e.g. estate, low mileage" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="message">Tell us more</label>
+              <textarea id="message" name="message" rows="5" placeholder="What are you looking for? How will you use the car?" required></textarea>
+            </div>
+            <button type="submit" class="btn btn-lg btn-block">Send my brief</button>
+            <p class="form-note" id="formNote" role="status"></p>
+          </form>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="brand">
+        <span class="brand-mark">A</span>
+        <span class="brand-name">Apex Auto Sourcing</span>
+      </div>
+      <nav class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="contact.html">Contact</a>
+      </nav>
+      <p class="copyright">© 2026 Apex Auto Sourcing. All rights reserved.</p>
+    </div>
+  </footer>
+
+  <script src="script.js"></script>
+</body>
+</html>
