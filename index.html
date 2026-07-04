@@ -2,170 +2,93 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Shipway Sourcing — Luxury &amp; Prestige Car Specialists</title>
-  <meta name="description" content="Shipway Sourcing finds, vets, and delivers the finest luxury and prestige cars. Tell us the marque you desire and we handle the search, negotiation, inspection, and delivery." />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#04070f" />
+  <title>AutoVet — AI Used-Car Inspection</title>
+  <meta name="description" content="A guided, AI-assisted walkthrough for inspecting a used car before you buy. 32 expert checks across 6 sections, with instant photo analysis." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Sora:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <header class="site-header">
-    <nav class="nav container">
-      <a href="index.html" class="brand">
-        <span class="brand-mark">S</span>
-        <span class="brand-name">Shipway Sourcing</span>
-      </a>
-      <div class="nav-links">
-        <a href="index.html" class="active">Home</a>
-        <a href="contact.html">Contact</a>
-        <a href="contact.html" class="btn btn-sm">Get started</a>
-      </div>
-    </nav>
-  </header>
+  <div class="stage" aria-hidden="true"></div>
 
-  <main>
-    <!-- Hero -->
-    <section class="hero">
-      <div class="container hero-inner">
-        <div class="hero-copy">
-          <p class="eyebrow">Bespoke luxury car sourcing</p>
-          <h1>The world's finest cars, sourced exclusively for you.</h1>
-          <p class="lead">
-            Name the marque you desire and we do the rest. From rare supercars and
-            grand tourers to discreet executive saloons, we discover, authenticate,
-            and deliver exceptional vehicles — discreetly and without compromise.
-          </p>
-          <div class="hero-actions">
-            <a href="contact.html" class="btn btn-lg">Begin your commission</a>
-            <a href="#how" class="btn btn-ghost btn-lg">How it works</a>
+  <main class="app" id="app">
+
+    <!-- ===================== SCREEN 1: START ===================== -->
+    <section class="screen active" id="screen-start">
+      <div class="scroll">
+        <div class="start stagger">
+          <div class="start-brand">
+            <span class="logo-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l1.5-4.5A2 2 0 018.4 7h7.2a2 2 0 011.9 1.5L19 13"/><path d="M4 13h16v4a1 1 0 01-1 1h-1a1 1 0 01-1-1v-1H7v1a1 1 0 01-1 1H5a1 1 0 01-1-1z"/><circle cx="7.5" cy="15.5" r="0.6" fill="#fff"/><circle cx="16.5" cy="15.5" r="0.6" fill="#fff"/></svg>
+            </span>
+            <span class="logo-word">Auto<span>Vet</span></span>
           </div>
-          <ul class="hero-stats">
-            <li><strong>£40M+</strong><span>of cars sourced</span></li>
-            <li><strong>50+</strong><span>prestige marques</span></li>
-            <li><strong>100%</strong><span>discreet &amp; bespoke</span></li>
-          </ul>
-        </div>
-        <div class="hero-card" aria-hidden="true">
-          <div class="hero-card-glow"></div>
-          <div class="spec-row"><span>Marque &amp; model</span><strong>Your choice</strong></div>
-          <div class="spec-row"><span>Provenance</span><strong>Fully authenticated</strong></div>
-          <div class="spec-row"><span>Condition</span><strong>Independently inspected</strong></div>
-          <div class="spec-row"><span>Service</span><strong>White-glove, discreet</strong></div>
-          <div class="spec-cta">A curated shortlist, tailored to you</div>
-        </div>
-      </div>
-    </section>
 
-    <!-- What we do -->
-    <section class="section" id="what">
-      <div class="container">
-        <p class="eyebrow center">What we do</p>
-        <h2 class="section-title">Your personal concierge for prestige motoring</h2>
-        <p class="section-sub">
-          Acquiring an exceptional car shouldn't mean trawling listings or trusting
-          a salesperson's pitch. We are an independent sourcing house, acting solely
-          on your behalf — never the dealer — to secure a vehicle worthy of you.
-        </p>
-        <div class="cards">
-          <article class="card">
-            <div class="card-icon">🎯</div>
-            <h3>Tailored search</h3>
-            <p>We craft a precise brief around your tastes and specification, then access our network of dealers, auctions, and private collections.</p>
-          </article>
-          <article class="card">
-            <div class="card-icon">🔍</div>
-            <h3>Forensic vetting</h3>
-            <p>Every candidate is provenance-checked and independently inspected by marque specialists, so authenticity is never in doubt.</p>
-          </article>
-          <article class="card">
-            <div class="card-icon">🤝</div>
-            <h3>Expert negotiation</h3>
-            <p>We negotiate privately on your behalf using genuine market intelligence, securing the right car on the right terms.</p>
-          </article>
-          <article class="card">
-            <div class="card-icon">🔑</div>
-            <h3>White-glove delivery</h3>
-            <p>We manage every detail of the paperwork and arrange enclosed, fully insured delivery to your door, wherever you are.</p>
-          </article>
+          <div class="start-body">
+            <p class="eyebrow">AI-assisted inspection</p>
+            <h1>Buy your next car with <span class="accent">total confidence.</span></h1>
+            <p class="lead">A step-by-step walkthrough that turns your phone into an expert inspector — spotting problems before they cost you.</p>
+          </div>
+
+          <div class="stats">
+            <div class="stat"><div class="stat-num" data-count="32">0</div><span class="stat-label">Expert checks</span></div>
+            <div class="stat"><div class="stat-num" data-count="6">0</div><span class="stat-label">Sections</span></div>
+            <div class="stat"><div class="stat-num" data-count="20" data-suffix="m">0</div><span class="stat-label">Minutes</span></div>
+          </div>
+
+          <div class="start-foot">
+            <button class="btn btn-block btn-lg" id="btn-begin">
+              Start inspection
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+            </button>
+            <div class="trust">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg>
+              No account needed · Works right in your browser
+            </div>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- How it works -->
-    <section class="section section-alt" id="how">
-      <div class="container">
-        <p class="eyebrow center">How it works</p>
-        <h2 class="section-title">Four refined steps to your car</h2>
-        <ol class="steps">
-          <li>
-            <span class="step-num">1</span>
-            <h3>Share your vision</h3>
-            <p>Tell us the marque, specification, and budget you have in mind. Undecided? Our specialists will guide your selection.</p>
-          </li>
-          <li>
-            <span class="step-num">2</span>
-            <h3>We search discreetly</h3>
-            <p>We draw on our private network of dealers, auction houses, and collectors to assemble a curated shortlist.</p>
-          </li>
-          <li>
-            <span class="step-num">3</span>
-            <h3>We authenticate</h3>
-            <p>Each car is provenance-verified and inspected by marque specialists, so you choose only between truly exceptional cars.</p>
-          </li>
-          <li>
-            <span class="step-num">4</span>
-            <h3>We deliver</h3>
-            <p>Choose your car, we negotiate and complete every formality, then deliver it to your door, ready to enjoy.</p>
-          </li>
-        </ol>
-      </div>
-    </section>
-
-    <!-- Why us -->
-    <section class="section" id="why">
-      <div class="container why-grid">
-        <div>
-          <p class="eyebrow">Why choose us</p>
-          <h2 class="section-title left">Discretion, expertise, and devotion to detail</h2>
-          <p class="section-sub left">
-            We charge a transparent fee and accept no commission from sellers, so
-            our loyalty is entirely yours — securing the finest car on the finest terms.
-          </p>
+    <!-- ===================== SCREEN 2: WALKTHROUGH ===================== -->
+    <section class="screen" id="screen-walk">
+      <!-- fixed HUD -->
+      <div class="hud" id="hud">
+        <div class="hud-top">
+          <button class="icon-btn" id="btn-back" aria-label="Previous step">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
+          <div class="hud-meta">
+            <div class="hud-section" id="hud-section">Exterior</div>
+            <div class="hud-step" id="hud-step">Step <b>1</b> of 32</div>
+          </div>
         </div>
-        <ul class="checks">
-          <li>Wholly independent — we represent you, never the dealer</li>
-          <li>Privileged access to trade, auction, and private collections worldwide</li>
-          <li>Every car authenticated and inspected by marque specialists</li>
-          <li>Complete discretion and confidentiality, always</li>
-          <li>A transparent flat fee with no hidden costs</li>
-        </ul>
+        <div class="progress"><div class="progress-fill" id="progress-fill"></div></div>
+        <div class="score">
+          <div class="score-item"><span class="score-dot pass"></span><span class="score-val" id="score-pass">0</span><span class="score-key">Passed</span></div>
+          <div class="score-item"><span class="score-dot flag"></span><span class="score-val" id="score-flag">0</span><span class="score-key">Flagged</span></div>
+          <div class="score-item"><span class="score-dot left"></span><span class="score-val" id="score-left">32</span><span class="score-key">Left</span></div>
+        </div>
+      </div>
+      <div class="scroll" id="walk-scroll">
+        <div id="step-mount"></div>
       </div>
     </section>
 
-    <!-- CTA -->
-    <section class="cta">
-      <div class="container cta-inner">
-        <h2>Ready to acquire something exceptional?</h2>
-        <p>Share your vision and we'll begin the search with the utmost discretion.</p>
-        <a href="contact.html" class="btn btn-lg btn-light">Begin your commission</a>
+    <!-- ===================== SCREEN 3: SUMMARY ===================== -->
+    <section class="screen" id="screen-summary">
+      <div class="scroll">
+        <div id="summary-mount"></div>
       </div>
     </section>
+
   </main>
 
-  <footer class="site-footer">
-    <div class="container footer-inner">
-      <div class="brand">
-        <span class="brand-mark">S</span>
-        <span class="brand-name">Shipway Sourcing</span>
-      </div>
-      <nav class="footer-links">
-        <a href="index.html">Home</a>
-        <a href="contact.html">Contact</a>
-      </nav>
-      <p class="copyright">© 2026 Shipway Sourcing. All rights reserved.</p>
-    </div>
-  </footer>
+  <div class="toast" id="toast"></div>
+
+  <script src="app.js"></script>
 </body>
 </html>

@@ -1,0 +1,15 @@
+# Netlify configuration for AutoVet
+# Static site (no build step) + one serverless function for AI analysis.
+
+[build]
+  publish = "."
+  functions = "netlify/functions"
+
+[functions]
+  node_bundler = "esbuild"
+
+# Friendly alias so the app can call /api/analyze if preferred.
+[[redirects]]
+  from = "/api/analyze"
+  to = "/.netlify/functions/analyze"
+  status = 200
