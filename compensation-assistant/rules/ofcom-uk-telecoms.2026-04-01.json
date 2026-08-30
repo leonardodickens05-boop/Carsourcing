@@ -1,0 +1,257 @@
+{
+  "id": "ofcom-uk-telecoms",
+  "version": "2026-04-01",
+  "effectiveFrom": "2026-04-01",
+  "effectiveTo": null,
+  "currency": "GBP",
+  "jurisdiction": "UK",
+  "scheme": {
+    "name": "Ofcom automatic compensation scheme",
+    "appliesTo": "UK residential broadband and landline services",
+    "summary": "Signatory providers pay compensation automatically, as a credit on the bill, without the customer having to ask. This tool works out what should already have been paid.",
+    "sourceNote": "Rates below are the scheme rates supplied in the product specification as effective 1 April 2026. Confirm against Ofcom’s published rate table before launch."
+  },
+  "holidayCalendar": {
+    "region": "england-and-wales",
+    "source": "https://www.gov.uk/bank-holidays.json",
+    "fetchedOn": "2026-08-30",
+    "dates": [
+      "2024-01-01",
+      "2024-03-29",
+      "2024-04-01",
+      "2024-05-06",
+      "2024-05-27",
+      "2024-08-26",
+      "2024-12-25",
+      "2024-12-26",
+      "2025-01-01",
+      "2025-04-18",
+      "2025-04-21",
+      "2025-05-05",
+      "2025-05-26",
+      "2025-08-25",
+      "2025-12-25",
+      "2025-12-26",
+      "2026-01-01",
+      "2026-04-03",
+      "2026-04-06",
+      "2026-05-04",
+      "2026-05-25",
+      "2026-08-31",
+      "2026-12-25",
+      "2026-12-28",
+      "2027-01-01",
+      "2027-03-26",
+      "2027-03-29",
+      "2027-05-03",
+      "2027-05-31",
+      "2027-08-30",
+      "2027-12-27",
+      "2027-12-28"
+    ]
+  },
+  "rules": {
+    "loss_of_service": {
+      "id": "loss_of_service",
+      "label": "Delay in repairing a total loss of service",
+      "provision": "Ofcom automatic compensation — delayed repair following total loss of service",
+      "unit": "per_calendar_day",
+      "ratePence": 1034,
+      "qualifyingFullWorkingDays": 2,
+      "accrual": {
+        "payFrom": "fault_reported_date",
+        "payTo": "service_restored_date",
+        "restoredDateInclusive": true
+      },
+      "requires": [
+        "faultReportedDate",
+        "totalLossConfirmed"
+      ],
+      "basisTemplate": "Total loss of service reported {reportedDate}; not repaired by the end of {qualifyingDeadline} (two full working days after the report). {days} calendar days at {rate} per day, {from} to {to} inclusive."
+    },
+    "missed_appointment": {
+      "id": "missed_appointment",
+      "label": "Missed or late-cancelled engineer appointment",
+      "provision": "Ofcom automatic compensation — missed engineer appointment, or an appointment cancelled with less than 24 hours’ notice",
+      "unit": "per_occurrence",
+      "ratePence": 3231,
+      "cancellationNoticeHours": 24,
+      "requires": [
+        "appointments"
+      ],
+      "basisTemplate": "{count} qualifying appointment(s) at {rate} each: {dates}."
+    },
+    "delayed_start": {
+      "id": "delayed_start",
+      "label": "Delay to the start of a new service",
+      "provision": "Ofcom automatic compensation — delayed start of a new service",
+      "unit": "per_calendar_day",
+      "ratePence": 646,
+      "accrual": {
+        "payFrom": "promised_start_date",
+        "payFromInclusive": true,
+        "payTo": "actual_start_date",
+        "actualStartDateInclusive": false
+      },
+      "requires": [
+        "promisedStartDate"
+      ],
+      "basisTemplate": "Service promised for {promised} but started {actual}. {days} calendar days at {rate} per day, counting the missed start date."
+    }
+  },
+  "policy": {
+    "residentialOnly": true,
+    "residentialOnlyReason": "The Ofcom automatic compensation scheme covers residential customers only. Business lines are outside it; a business customer complains under their contract and their provider’s business complaints code instead.",
+    "totalLossOnly": true,
+    "totalLossOnlyReason": "The repair payment covers a total loss of service — no service at all. A slow or intermittent connection is not covered by the automatic scheme, though it can still be complained about in the ordinary way.",
+    "unreportedOutagesEarnNothing": true,
+    "singleServiceOnly": true,
+    "singleServiceReason": "Where broadband and landline are lost together, the scheme pays for one service, not two.",
+    "possibleCapDays": 60,
+    "capRequiresPriorNoticeDays": 30,
+    "capNote": "A provider may cap payments for a single issue at 60 calendar days, but only if it gave at least 30 days’ notice of that cap. This tool flags the cap rather than applying it.",
+    "paidAutomaticallyAsBillCredit": true,
+    "complaintDeadlineWeeks": 8
+  },
+  "adrSchemes": {
+    "cisas": {
+      "id": "cisas",
+      "name": "CISAS",
+      "operator": "Centre for Effective Dispute Resolution (CEDR)",
+      "url": "https://www.cedr.com/consumer/cisas/",
+      "applyUrl": "https://www.cedr.com/consumer/cisas/",
+      "phone": "020 7520 3814"
+    },
+    "communications_ombudsman": {
+      "id": "communications_ombudsman",
+      "name": "Communications Ombudsman",
+      "operator": "Ombudsman Services",
+      "url": "https://www.commsombudsman.org/",
+      "applyUrl": "https://www.commsombudsman.org/raise-dispute",
+      "phone": "0330 440 1614"
+    }
+  },
+  "providers": [
+    {
+      "slug": "bt",
+      "name": "BT",
+      "schemeMember": true,
+      "adrScheme": "communications_ombudsman",
+      "adrVerified": false,
+      "adrCheckedOn": "2026-08-30",
+      "aliases": [
+        "british telecom",
+        "bt broadband"
+      ]
+    },
+    {
+      "slug": "ee",
+      "name": "EE",
+      "schemeMember": true,
+      "adrScheme": "communications_ombudsman",
+      "adrVerified": false,
+      "adrCheckedOn": "2026-08-30",
+      "aliases": [
+        "ee broadband"
+      ]
+    },
+    {
+      "slug": "hyperoptic",
+      "name": "Hyperoptic",
+      "schemeMember": true,
+      "adrScheme": "communications_ombudsman",
+      "adrVerified": false,
+      "adrCheckedOn": "2026-08-30",
+      "aliases": []
+    },
+    {
+      "slug": "plusnet",
+      "name": "Plusnet",
+      "schemeMember": true,
+      "adrScheme": "communications_ombudsman",
+      "adrVerified": false,
+      "adrCheckedOn": "2026-08-30",
+      "aliases": []
+    },
+    {
+      "slug": "sky",
+      "name": "Sky (including NOW Broadband)",
+      "schemeMember": true,
+      "adrScheme": "cisas",
+      "adrVerified": true,
+      "adrCheckedOn": "2026-08-30",
+      "aliases": [
+        "now",
+        "now broadband",
+        "now tv",
+        "sky broadband"
+      ],
+      "notes": "Sky and NOW are both listed as CISAS members."
+    },
+    {
+      "slug": "talktalk",
+      "name": "TalkTalk",
+      "schemeMember": true,
+      "adrScheme": "cisas",
+      "adrVerified": true,
+      "adrCheckedOn": "2026-08-30",
+      "aliases": [
+        "talk talk",
+        "shell energy broadband"
+      ],
+      "notes": "Listed by CISAS as \"TalkTalk Group (including Shell Energy Broadband)\"."
+    },
+    {
+      "slug": "utility-warehouse",
+      "name": "Utility Warehouse",
+      "schemeMember": true,
+      "adrScheme": "communications_ombudsman",
+      "adrVerified": false,
+      "adrCheckedOn": "2026-08-30",
+      "aliases": [
+        "uw",
+        "telecom plus"
+      ]
+    },
+    {
+      "slug": "virgin-media",
+      "name": "Virgin Media",
+      "schemeMember": true,
+      "adrScheme": "cisas",
+      "adrVerified": true,
+      "adrCheckedOn": "2026-08-30",
+      "aliases": [
+        "virgin",
+        "virgin media o2",
+        "vmo2"
+      ]
+    },
+    {
+      "slug": "vodafone",
+      "name": "Vodafone",
+      "schemeMember": true,
+      "adrScheme": "cisas",
+      "adrVerified": true,
+      "adrCheckedOn": "2026-08-30",
+      "aliases": [
+        "vodaphone"
+      ]
+    },
+    {
+      "slug": "zen",
+      "name": "Zen Internet",
+      "schemeMember": true,
+      "adrScheme": "cisas",
+      "adrVerified": true,
+      "adrCheckedOn": "2026-08-30",
+      "aliases": [
+        "zen"
+      ]
+    }
+  ],
+  "nonMemberRoute": {
+    "headline": "Your provider has not signed up to the automatic compensation scheme.",
+    "detail": "The fixed Ofcom rates do not apply, so this tool will not put a figure on your claim. You still have a route: complain to your provider under its complaints code of practice, ask for compensation for the loss of service you actually suffered, and if it is not resolved within eight weeks (or you get a deadlock letter) take it to whichever ADR scheme your provider belongs to. Your provider’s complaints code of practice names the scheme, and Ofcom publishes a checker.",
+    "reference": "https://www.ofcom.org.uk/phones-and-broadband/complaining/"
+  }
+}

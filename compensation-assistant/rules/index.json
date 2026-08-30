@@ -1,0 +1,11 @@
+{
+  "packs": [
+    {
+      "id": "ofcom-uk-telecoms",
+      "version": "2026-04-01",
+      "effectiveFrom": "2026-04-01",
+      "effectiveTo": null,
+      "file": "ofcom-uk-telecoms.2026-04-01.json"
+    }
+  ]
+}
