@@ -1,12 +1,51 @@
-# Timesink — bill them for the time they wasted
+# Fair Dues — get paid for the time they wasted
 
-Logs the hours a company took off you, prices them at a rate you set, and
-generates the email and PDF invoice that ask for it. Where the company is in a
-compensation scheme with published rates, that money is worked out too — and
-kept visibly separate, because only one of the two is enforceable.
+Times the calls a company puts you through, prices them at a rate you set, and
+generates the email, the PDF invoice and the call log that ask for it. Where the
+company is in a compensation scheme with published rates, that money is worked
+out too — and kept visibly separate, because only one of the two is enforceable.
 
 Any company. The old broadband-only vertical is now just the part with
 published rates behind it.
+
+## On the call
+
+The centre of the product. Before dialling you get three lines to read out; from
+the moment you start the call a clock runs, hold time accumulates when you flag
+it, and one tap logs a transfer, a repeated explanation, a broken promise or a
+flat refusal. Live transcription runs where the browser allows it — the
+microphone cannot separate the speakers, so captured lines are logged as *heard*
+rather than attributed. Where it is blocked, you type the quotable bits and
+everything else still works.
+
+A measured call beats a remembered one, and it changes what the documents can
+say: not "about half an hour, I think", but 34 minutes, 19 of them on hold,
+spoke to Dan, ref CUR-77120, transferred twice.
+
+### What the opening script does, and what it deliberately does not do
+
+The three lines state that you are recording, ask for a name and a reference,
+and put the company on notice that you are timing the call and will be asking
+them to cover it. All three are statements of fact and all three are useful
+later.
+
+**It is not a contract, and the app never pretends it is.** Reciting terms at
+someone who never asked for them creates no obligation — there is no offer, no
+acceptance, and nothing given in return — and a frontline agent has no authority
+to commit their employer to paying anyone. So there is no "by continuing this
+call you agree to my hourly rate", and none of the in-call prompts is a leading
+question designed to make an agent appear to consent. "Can we agree my time has
+been wasted?" gets a sympathetic noise from someone whose job is sympathetic
+noises, and an invoice resting on it asserts a debt that does not exist — which
+is the one thing that would end the product the first time a company pushed
+back.
+
+What the prompts ask for instead are facts a company cannot argue with: a named
+agent, a reference number, a dated and specific promise, and *"is there anything
+else you can do for me today?"* — because a clear no is deadlock, and deadlock is
+what lets you skip the eight-week wait and go straight to the ombudsman. Those
+tests are enforced in `test/call.test.ts`, which fails if the script or the
+prompts ever start reaching for agreement.
 
 ## The two kinds of money
 
@@ -58,7 +97,7 @@ can reach a calculation. No model is called yet.
 
 | Build-order step | State |
 | --- | --- |
-| 1. Rules engine + tests | Done — 86 tests, pure functions, no UI, no model |
+| 1. Rules engine + tests | Done — 111 tests, pure functions, no UI, no model |
 | 2. Manual intake → calculation → documents | Done — the wizard in `index.html` |
 | 3. Transcription and extraction | Contract and validation done; audio not wired |
 | 4. Clock and nudge emails | Clock and escalation done in-app; email nudges need a backend |
@@ -74,11 +113,12 @@ src/
   dates.ts        UTC calendar-date arithmetic and full-working-day counting
   money.ts        integer pence in, pounds out — no float drift
   engine.ts       calculateEntitlement: published rates only
+  call.ts         the script, the prompts, and call arithmetic
   claim.ts        the time and cost requests, and the three-part total
   brand.ts        free text → scheme member, deliberately conservative
   rules.ts        pack loading, and picking the pack in force on a given date
   facts.ts        extraction → engine input, and which gaps to ask about
-  documents.ts    the email and the invoice
+  documents.ts    the email, the invoice and the call log
   letter.ts       the formal postal letter, for the regulated part
   escalation.ts   the 8-week clock and the ombudsman route
   extraction.ts   the model's schema, system prompt, and output validator
@@ -92,7 +132,7 @@ build-artifact.mjs  bundles the wizard into one self-contained HTML file
 
 ```bash
 npm install
-npm test              # 86 tests
+npm test              # 111 tests
 npm run build         # typecheck + bundle the wizard into app.js
 npx serve .           # any static server; open the folder
 npm run test:browser  # optional: walks the whole wizard in a real browser
@@ -173,6 +213,10 @@ Worth filling in — it is the weakest part of the escalation step.
   there are no email nudges at week 4 and week 8.
 - **Attaching the invoice to the email.** The email says an invoice is attached;
   the user attaches the downloaded PDF themselves.
+- **Audio capture.** The app times calls and transcribes live where the browser
+  allows it, but it never records audio. The documents are written to match:
+  they claim a timed log, and mention recording only where the user ticked that
+  they announced it. Nothing asserts a recording that may not exist.
 
 ## What this still does not do
 

@@ -14,7 +14,8 @@ import type { CaseFacts, Claim, RulesPack, RequestedAmount } from './types.js';
 import { formatUk, todayIso } from './dates.js';
 import { formatGbp } from './money.js';
 import { findProvider } from './engine.js';
-import { totalMinutes } from './claim.js';
+import { allMinutes } from './claim.js';
+import { anyDeadlock, billableMinutes, countMarkers, describeCall, plural, renderTranscript } from './call.js';
 
 export type DocumentInput = {
   facts: CaseFacts;
@@ -34,10 +35,9 @@ export type DocumentInput = {
 export type Email = { subject: string; body: string; wordCount: number };
 
 function hoursLabel(minutes: number): string {
-  if (minutes < 60) return `${minutes} minutes`;
-  const hours = minutes / 60;
-  const rounded = Math.round(hours * 10) / 10;
-  return `${rounded} hour${rounded === 1 ? '' : 's'}`;
+  if (minutes < 60) return plural(minutes, 'minute');
+  const rounded = Math.round((minutes / 60) * 10) / 10;
+  return `${rounded} ${rounded === 1 ? 'hour' : 'hours'}`;
 }
 
 export function buildEmail(input: DocumentInput): Email {
@@ -45,7 +45,7 @@ export function buildEmail(input: DocumentInput): Email {
   const today = input.today ?? todayIso();
   const provider = findProvider(pack, facts.providerSlug);
   const brand = provider?.name ?? facts.brand.trim() ?? 'your company';
-  const minutes = totalMinutes(facts.timeEvents);
+  const minutes = allMinutes(facts);
   const weeks = pack.policy.complaintDeadlineWeeks;
 
   const parts: string[] = [];
@@ -62,17 +62,44 @@ export function buildEmail(input: DocumentInput): Email {
     parts.push(`What happened:\n${facts.summary.trim()}`);
   }
 
-  /* The time log — dates and durations only, nothing characterised. */
-  if (facts.timeEvents.length > 0) {
-    const rows = [...facts.timeEvents]
-      .sort((a, b) => (a.date ?? '').localeCompare(b.date ?? ''))
-      .map((e) => {
-        const when = e.date ? formatUk(e.date) : 'date not recorded';
-        const what = e.description.trim() ? ` — ${e.description.trim()}` : '';
-        return `- ${when}: ${e.minutes} minutes${what}`;
-      });
-    parts.push(`Each time I contacted you:\n${rows.join('\n')}`);
+  /* The contact log — measured durations first, then anything logged by hand. */
+  const rows: Array<{ sort: string; text: string }> = [];
+  for (const call of facts.calls) {
+    if (billableMinutes(call) === 0) continue;
+    const day = call.startedAt.slice(0, 10);
+    rows.push({ sort: day, text: `- ${describeCall(call, formatUk(day))}` });
+  }
+  for (const event of facts.timeEvents) {
+    if (event.minutes <= 0) continue;
+    const when = event.date ? formatUk(event.date) : 'date not recorded';
+    const what = event.description.trim() ? ` — ${event.description.trim()}` : '';
+    rows.push({ sort: event.date ?? '9999', text: `- ${when}: ${event.minutes} minutes${what}` });
+  }
+  if (rows.length > 0) {
+    rows.sort((a, b) => a.sort.localeCompare(b.sort));
+    parts.push(`Each time I contacted you:\n${rows.map((r) => r.text).join('\n')}`);
     parts.push(`That is ${hoursLabel(minutes)} in total.`);
+  }
+
+  const timedCalls = facts.calls.filter((c) => billableMinutes(c) > 0);
+  if (timedCalls.length > 0) {
+    const announced = timedCalls.filter((c) => c.noticeGiven).length;
+    const one = timedCalls.length === 1;
+    parts.push(
+      `Those durations were timed as the calls happened, not estimated afterwards, and I have a ` +
+        `log of each one.` +
+        (announced > 0
+          ? ` I told your ${one ? 'colleague' : 'colleagues'} at the start that I was recording.`
+          : '')
+    );
+  }
+
+  if (anyDeadlock(facts.calls)) {
+    parts.push(
+      `On the last call I was told there was nothing further that could be done. I am treating ` +
+        `that as your final position, which means I do not have to wait ${weeks} weeks before ` +
+        `taking it to the ombudsman — but I would rather settle it with you.`
+    );
   }
 
   if (facts.referenceNumbers.length > 0) {
@@ -217,7 +244,18 @@ export function buildInvoice(input: DocumentInput): InvoiceDocument {
   );
   if (time) sections.push(time);
 
+  const timedCalls = facts.calls.filter((c) => billableMinutes(c) > 0);
   const terms: string[] = [];
+  if (timedCalls.length > 0) {
+    const announced = timedCalls.filter((c) => c.noticeGiven).length;
+    terms.push(
+      `The call durations above were measured at the time, not estimated afterwards, and a ` +
+        `timed log of each call is available on request.` +
+        (announced > 0
+          ? ` I told your ${timedCalls.length === 1 ? 'colleague' : 'colleagues'} at the start that I was recording.`
+          : '')
+    );
+  }
   if (claim.entitlement.eligible && claim.entitlement.total > 0) {
     terms.push(
       `The scheme compensation above is an existing obligation, not a new claim — it should ` +
@@ -281,5 +319,51 @@ export function renderInvoiceText(doc: InvoiceDocument): string {
   out.push(`TOTAL: ${formatGbp(doc.total)}`);
   out.push('');
   for (const term of doc.terms) out.push(`- ${term}`);
+  return out.join('\n');
+}
+
+/* ------------------------------------------------------------------ */
+/* Evidence appendix                                                   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The call log in full, for attaching to a complaint or an ombudsman form.
+ *
+ * Facts only: when, how long, who, what was said. It draws no conclusion about
+ * what any of it obliges the company to do.
+ */
+export function buildCallLog(input: DocumentInput): string {
+  const { facts } = input;
+  const calls = facts.calls.filter((c) => billableMinutes(c) > 0);
+  if (calls.length === 0) return '';
+
+  const out: string[] = [`Call log — ${facts.brand.trim()}`, ''];
+
+  for (const [index, call] of [...calls]
+    .sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+    .entries()) {
+    const day = call.startedAt.slice(0, 10);
+    out.push(`Call ${index + 1} — ${describeCall(call, formatUk(day))}`);
+    if (!call.noticeGiven) {
+      out.push('  (I did not state at the start of this call that I was recording it.)');
+    }
+    for (const marker of [...call.markers].sort((a, b) => a.at - b.at)) {
+      if (marker.kind === 'hold_started' || marker.kind === 'hold_ended') continue;
+      out.push(`  ${marker.note}`);
+    }
+    const transcript = renderTranscript(call);
+    if (transcript) {
+      out.push('', '  Transcript:', ...transcript.split('\n').map((l) => `  ${l}`));
+    }
+    out.push('');
+  }
+
+  const repeats = calls.reduce((sum, c) => sum + countMarkers(c, 'repeated_myself'), 0);
+  const transfers = calls.reduce((sum, c) => sum + countMarkers(c, 'transferred'), 0);
+  const summary: string[] = [plural(calls.length, 'call')];
+  if (transfers > 0) summary.push(plural(transfers, 'transfer'));
+  if (repeats > 0) summary.push(`explained it again ${plural(repeats, 'time')}`);
+  out.push(`In total: ${summary.join(', ')}.`);
+
   return out.join('\n');
 }

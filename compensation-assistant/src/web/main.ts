@@ -7,11 +7,15 @@
  * what a published rule makes payable, versus what the user is asking for.
  */
 
-import type { CaseFacts, Claim, RulesPack, TimeEvent } from '../types.js';
+import type { CallRecord, CaseFacts, Claim, MarkerKind, RulesPack, TimeEvent } from '../types.js';
 import { buildCalculationRecord, findProvider } from '../engine.js';
-import { buildClaim, CHANNEL_LABELS, totalMinutes } from '../claim.js';
+import { buildClaim, CHANNEL_LABELS, allMinutes, totalMinutes } from '../claim.js';
+import {
+  openingScript, CALL_PROMPTS, MARKER_LABELS, newCall, newCallId, holdSecondsFrom,
+  billableMinutes, formatClock, describeCall, plural, type Prompt
+} from '../call.js';
 import { matchBrand } from '../brand.js';
-import { buildEmail, buildInvoice, renderInvoiceText, type InvoiceDocument } from '../documents.js';
+import { buildEmail, buildInvoice, buildCallLog, renderInvoiceText, type InvoiceDocument } from '../documents.js';
 import { buildLetter } from '../letter.js';
 import { caseClock, escalationRoute, buildEscalationSummary } from '../escalation.js';
 import { loadPacks, selectPack, pricingDate } from '../rules.js';
@@ -52,6 +56,7 @@ type JsPdf = {
 
 const STEPS: Array<{ id: Step; label: string }> = [
   { id: 'company', label: 'The company' },
+  { id: 'call', label: 'On the call' },
   { id: 'time', label: 'Your time' },
   { id: 'extras', label: 'Costs' },
   { id: 'figure', label: 'Your figure' },
@@ -61,10 +66,29 @@ const STEPS: Array<{ id: Step; label: string }> = [
 
 let packs: RulesPack[] = [];
 let state: AppState = freshState();
-let docTab: 'email' | 'invoice' | 'letter' = 'email';
+let docTab: 'email' | 'invoice' | 'calllog' | 'letter' = 'email';
 /** null until resolved; stays null where the host does not mediate saves. */
 let downloadsApi: DownloadsApi | null = null;
 let downloadsResolved = false;
+
+/** A call in progress. Held outside `state` so the ticking clock never re-renders the page. */
+type LiveCall = {
+  record: CallRecord;
+  startedMs: number;
+  onHoldSince: number | null;
+  timer: number | null;
+  recognition: SpeechRecognitionLike | null;
+};
+type SpeechRecognitionLike = {
+  continuous: boolean; interimResults: boolean; lang: string;
+  start(): void; stop(): void;
+  onresult: ((e: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
+  onerror: ((e: { error: string }) => void) | null;
+  onend: (() => void) | null;
+};
+let live: LiveCall | null = null;
+type MicState = 'unknown' | 'listening' | 'unavailable' | 'denied';
+let micState: MicState = 'unknown';
 const root = () => document.getElementById('app') as HTMLElement;
 
 const esc = (s: unknown) =>
@@ -163,17 +187,147 @@ function stepCompany(pack: RulesPack): string {
       <em>Erase everything</em> at the bottom of the page wipes it.</p>
     </div>
 
-    ${nav(null, { step: 'time', label: 'Continue' }, f.brand.trim().length > 1)}
+    ${nav(null, { step: 'call', label: 'Continue' }, f.brand.trim().length > 1)}
   </section>`;
 }
 
+
 /* ------------------------------------------------------------------ */
-/* Step 2 — the time log                                               */
+/* Step 2 — on the call                                                */
+/* ------------------------------------------------------------------ */
+
+function pastCalls(): string {
+  const calls = state.facts.calls.filter((c) => billableMinutes(c) > 0);
+  if (calls.length === 0) return '';
+  return `<div class="block"><h3>Calls so far</h3>
+    <div class="calls">${[...calls].sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+      .map((c) => `<div class="call-row">
+        <div><strong>${esc(formatUk(c.startedAt.slice(0, 10)))}</strong>
+          <span>${esc(describeCall(c, formatUk(c.startedAt.slice(0, 10))).split(': ').slice(1).join(': '))}</span></div>
+        <button class="btn tiny ghost" data-remove-call="${esc(c.id)}">Remove</button>
+      </div>`).join('')}</div></div>`;
+}
+
+function stepCallIdle(): string {
+  const brand = state.facts.brand.trim() || 'them';
+  const script = openingScript(state.facts.calls.length + 1);
+
+  return `<section class="card">
+    <h2>Before you dial</h2>
+    <p class="lede">Read these three lines when they pick up. They take fifteen seconds and they
+    are what makes everything afterwards stand up.</p>
+
+    <ol class="script">${script.map((line) => `<li>
+      <p class="script-say">“${esc(line.text)}”</p>
+      <p class="script-why">${esc(line.why)}</p>
+    </li>`).join('')}</ol>
+
+    <div class="notice quiet">
+      <strong>On what that third line is, and is not.</strong>
+      <p>It puts ${esc(brand)} on notice that the clock is running while they can still do
+      something about it. It does not sign them up to anything — you cannot create a debt by
+      reading terms at someone who never asked for them, and the person on the phone has no
+      authority to commit their employer to paying you. What it does is make the eventual
+      request look like something you warned them about, rather than something invented
+      afterwards.</p>
+    </div>
+
+    <div class="notice quiet">
+      <strong>Recording.</strong>
+      <p>Say out loud that you are recording — most companies announce it to you, and a recording
+      you hid is one an ombudsman will not look at. The audio never leaves this browser: this page
+      only keeps a text transcript on this device, and <em>Erase everything</em> wipes it.</p>
+    </div>
+
+    <button class="btn primary big" id="startCall">Start the call</button>
+    ${pastCalls()}
+    ${nav('company', { step: 'time', label: 'Skip — log time by hand' })}
+  </section>`;
+}
+
+function promptButton(p: Prompt, onHold: boolean): string {
+  const isHold = p.kind === 'hold_started';
+  const label = isHold && onHold ? 'Back from hold' : p.label;
+  return `<button class="prompt ${isHold && onHold ? 'active' : ''}" data-prompt="${p.kind}">
+    <strong>${esc(label)}</strong>
+    ${p.say ? `<span class="prompt-say">“${esc(p.say)}”</span>` : ''}
+    <span class="prompt-why">${esc(p.why)}</span>
+  </button>`;
+}
+
+function stepCallLive(): string {
+  const call = live!.record;
+  const onHold = live!.onHoldSince !== null;
+
+  return `<section class="card live">
+    <div class="call-head">
+      <div class="clock ${onHold ? 'hold' : ''}">
+        <span class="clock-time" id="callClock">${esc(formatClock(0))}</span>
+        <span class="clock-label">${onHold ? 'On hold' : 'Call running'}</span>
+      </div>
+      <button class="btn danger" id="endCall">End the call</button>
+    </div>
+
+    <div class="row">
+      <label class="field"><span>Who are you speaking to?</span>
+        <input type="text" id="agentName" value="${esc(call.agentName ?? '')}" placeholder="First name is enough"></label>
+      <label class="field"><span>Reference for this call</span>
+        <input type="text" id="callRef" value="${esc(call.referenceGiven ?? '')}" placeholder="They will have one"></label>
+    </div>
+
+    <label class="check"><input type="checkbox" id="noticeGiven" ${call.noticeGiven ? 'checked' : ''}>
+      <span>I told them I am recording</span></label>
+
+    <h3>As it happens</h3>
+    <div class="prompts">${CALL_PROMPTS.filter((p) => p.kind !== 'note').map((p) => promptButton(p, onHold)).join('')}</div>
+
+    <h3>Transcript</h3>
+    <p class="hint" id="micState">${esc(MIC_COPY[micState])}</p>
+    <div class="transcript" id="transcript">${renderLiveTranscript()}</div>
+    <div class="note-row">
+      <input type="text" id="noteText" placeholder="Type anything worth quoting later, then press enter">
+      <button class="btn small" id="addNote">Add</button>
+    </div>
+  </section>`;
+}
+
+/**
+ * The live view merges what was heard with what was flagged, so tapping a
+ * prompt gives visible feedback. They stay separate in the record: markers are
+ * structured evidence, the transcript is words.
+ */
+function renderLiveTranscript(): string {
+  if (!live) return '<p class="empty">Nothing captured yet.</p>';
+  const who: Record<string, string> = { me: 'Me', them: 'Them', note: 'Note', heard: 'Heard' };
+
+  const rows = [
+    ...live.record.transcript.map((l) => ({
+      at: l.at, kind: l.speaker, who: who[l.speaker] ?? l.speaker, text: l.text
+    })),
+    ...live.record.markers.map((m) => ({
+      at: m.at, kind: 'flag', who: 'Flag', text: MARKER_LABELS[m.kind]
+    }))
+  ].sort((a, b) => a.at - b.at);
+
+  if (rows.length === 0) return '<p class="empty">Nothing captured yet.</p>';
+  return rows.map((r) => `<p class="tline ${esc(r.kind)}">
+    <span class="tat">${esc(formatClock(r.at))}</span>
+    <span class="twho">${esc(r.who)}</span>
+    <span class="ttext">${esc(r.text)}</span></p>`).join('');
+}
+
+function stepCall(): string {
+  return live ? stepCallLive() : stepCallIdle();
+}
+
+/* ------------------------------------------------------------------ */
+/* Step 3 — time logged by hand                                        */
 /* ------------------------------------------------------------------ */
 
 function stepTime(): string {
   const events = state.facts.timeEvents;
   const minutes = totalMinutes(events);
+  const timed = allMinutes(state.facts) - minutes;
 
   const rows = events.map((e, i) => `<div class="event" data-idx="${i}">
     <div class="event-grid">
@@ -193,27 +347,30 @@ function stepTime(): string {
   </div>`).join('');
 
   return `<section class="card">
-    <h2>How much of your time did they take?</h2>
-    <p class="lede">One entry per call, chat or email. Include the hold time — that is the part
-    companies never count, and it is usually most of it.</p>
+    <h2>Anything before you had this open?</h2>
+    <p class="lede">${timed > 0
+      ? `We timed ${esc(formatDuration(timed))} of calls for you. Add anything from before that —
+         earlier calls, chats, emails — and include the hold time.`
+      : `One entry per call, chat or email. Include the hold time — that is the part companies
+         never count, and it is usually most of it.`}</p>
 
     <div class="events">${rows || '<p class="empty">No contact logged yet. Add the first one below.</p>'}</div>
     <button class="btn small" id="addEvent">Add a call or message</button>
 
-    ${minutes > 0 ? `<div class="tally">
-      <span>${events.length} contact${events.length === 1 ? '' : 's'}</span>
-      <strong>${esc(formatDuration(minutes))}</strong>
+    ${allMinutes(state.facts) > 0 ? `<div class="tally">
+      <span>${esc(plural(state.facts.calls.length + events.length, 'contact'))} in total</span>
+      <strong>${esc(formatDuration(allMinutes(state.facts)))}</strong>
     </div>` : ''}
 
-    ${nav('company', { step: 'extras', label: 'Continue' })}
+    ${nav('call', { step: 'extras', label: 'Continue' })}
   </section>`;
 }
 
 function formatDuration(minutes: number): string {
-  if (minutes < 60) return `${minutes} minutes`;
+  if (minutes < 60) return plural(minutes, 'minute');
   const h = Math.floor(minutes / 60);
   const m = minutes % 60;
-  return m === 0 ? `${h} hour${h === 1 ? '' : 's'}` : `${h}h ${m}m`;
+  return m === 0 ? plural(h, 'hour') : `${h}h ${m}m`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -345,7 +502,7 @@ function requestLines(claim: Claim, which: 'time' | 'costs'): string {
 }
 
 function stepFigure(pack: RulesPack, facts: CaseFacts, claim: Claim): string {
-  const minutes = totalMinutes(facts.timeEvents);
+  const minutes = allMinutes(facts);
   const rate = facts.hourlyRatePence;
 
   const presets = RATE_PRESETS.map((p) => `<label class="choice ${rate === p.pence ? 'on' : ''}">
@@ -391,7 +548,7 @@ function stepFigure(pack: RulesPack, facts: CaseFacts, claim: Claim): string {
       ? `<p class="lede">You logged ${esc(formatDuration(minutes))}. What is an hour of your time worth?
          This is your call — there is no published rate for it, which is exactly why you get to set it.</p>`
       : `<p class="lede">You have not logged any time yet, so there is nothing to price.
-         <button class="btn tiny ghost" data-go="time">Go back and add it</button></p>`}
+         <button class="btn tiny ghost" data-go="call">Go back and add it</button></p>`}
 
     ${minutes > 0 ? `<fieldset class="field">
       <legend>Your hourly rate</legend>
@@ -456,11 +613,14 @@ function stepDocuments(pack: RulesPack, facts: CaseFacts, claim: Claim): string 
   const invoice = buildInvoice(input);
   const isRegulated = claim.entitlement.eligible && claim.entitlement.total > 0;
 
+  const callLog = buildCallLog(input);
   const tabs: Array<{ id: typeof docTab; label: string }> = [
     { id: 'email', label: 'Email' },
     { id: 'invoice', label: 'Invoice' },
+    ...(callLog ? [{ id: 'calllog' as const, label: 'Call log' }] : []),
     ...(isRegulated ? [{ id: 'letter' as const, label: 'Formal letter' }] : [])
   ];
+  if (docTab === 'calllog' && !callLog) docTab = 'email';
 
   let panel = '';
   if (docTab === 'email') {
@@ -483,6 +643,11 @@ function stepDocuments(pack: RulesPack, facts: CaseFacts, claim: Claim): string 
         ? '<p class="hint">Saving files is switched off where this page is hosted. Copy the invoice as text, or open the app from its own address to download the PDF.</p>'
         : ''}
       <pre id="invoiceText" class="visually-hidden">${esc(renderInvoiceText(invoice))}</pre>`;
+  } else if (docTab === 'calllog') {
+    panel = `<p class="hint">Attach this to the email, or paste it into an ombudsman form. It is
+      facts only — when, how long, who, and what was said.</p>
+      <pre id="callLogText" class="letter">${esc(callLog)}</pre>
+      <div class="btn-row"><button class="btn primary" id="copyCallLog">Copy the call log</button></div>`;
   } else {
     const letter = buildLetter({
       facts, entitlement: claim.entitlement, pack,
@@ -601,6 +766,157 @@ function timeAddendum(claim: Claim): string {
     `which I understand is something you take into account.`;
 }
 
+
+/* ------------------------------------------------------------------ */
+/* The live call                                                       */
+/* ------------------------------------------------------------------ */
+
+function elapsed(): number {
+  return live ? Math.floor((Date.now() - live.startedMs) / 1000) : 0;
+}
+
+function tick() {
+  const clock = document.getElementById('callClock');
+  if (clock) clock.textContent = formatClock(elapsed());
+}
+
+function appendTranscript(speaker: 'me' | 'them' | 'note' | 'heard', text: string) {
+  if (!live || !text.trim()) return;
+  live.record.transcript.push({ at: elapsed(), speaker, text: text.trim() });
+  const box = document.getElementById('transcript');
+  if (box) {
+    box.innerHTML = renderLiveTranscript();
+    box.scrollTop = box.scrollHeight;
+  }
+}
+
+/**
+ * Live transcription, where the browser offers it.
+ *
+ * The microphone cannot tell the two speakers apart, so captured lines are
+ * logged as "heard" rather than attributed to anyone. Where it is unavailable —
+ * an unsupported browser, a denied permission, an embedded frame without
+ * microphone access — the call still works and the user types the quotable bits.
+ */
+const MIC_COPY: Record<MicState, string> = {
+  unknown: 'Starting the microphone…',
+  listening: 'Listening. The microphone cannot tell who is speaking, so lines are logged as heard.',
+  unavailable: 'This browser will not transcribe here. Type the bits worth quoting instead — they carry the same weight.',
+  denied: 'Microphone blocked. Type the bits worth quoting instead — they carry the same weight.'
+};
+
+function showMicState() {
+  const label = document.getElementById('micState');
+  if (label) label.textContent = MIC_COPY[micState];
+}
+
+function startListening(): MicState {
+  const Recognition =
+    (window as unknown as { SpeechRecognition?: new () => SpeechRecognitionLike }).SpeechRecognition ??
+    (window as unknown as { webkitSpeechRecognition?: new () => SpeechRecognitionLike }).webkitSpeechRecognition;
+
+  if (!Recognition) return 'unavailable';
+
+  try {
+    const recognition = new Recognition();
+    recognition.continuous = true;
+    recognition.interimResults = false;
+    recognition.lang = 'en-GB';
+    recognition.onresult = (event) => {
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const result = event.results[i];
+        if (result && result.isFinal && result[0]) appendTranscript('heard', result[0].transcript);
+      }
+    };
+    recognition.onerror = (event) => {
+      micState = event.error === 'not-allowed' || event.error === 'service-not-allowed' ? 'denied' : 'unavailable';
+      showMicState();
+    };
+    // Chrome stops after a silence; restart while the call is still running.
+    recognition.onend = () => { if (live && micState === 'listening') { try { recognition.start(); } catch { /* already going */ } } };
+    recognition.start();
+    if (live) live.recognition = recognition;
+    return 'listening';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+function stopListening() {
+  if (!live?.recognition) return;
+  const recognition = live.recognition;
+  live.recognition = null;
+  micState = 'unknown';
+  try { recognition.stop(); } catch { /* nothing to stop */ }
+}
+
+function beginCall() {
+  const now = new Date();
+  live = {
+    record: newCall(newCallId(), now.toISOString()),
+    startedMs: now.getTime(),
+    onHoldSince: null,
+    timer: null,
+    recognition: null
+  };
+  micState = 'unknown';
+  render();
+  micState = startListening();
+  showMicState();
+  live.timer = window.setInterval(tick, 1000);
+}
+
+function markCall(kind: MarkerKind, note?: string) {
+  if (!live) return;
+  const at = elapsed();
+
+  if (kind === 'hold_started') {
+    // One button, two meanings: start a hold, or close the one that is open.
+    if (live.onHoldSince === null) {
+      live.onHoldSince = at;
+      live.record.markers.push({ at, kind: 'hold_started', note: 'Put on hold' });
+    } else {
+      const held = at - live.onHoldSince;
+      live.onHoldSince = null;
+      live.record.markers.push({
+        at, kind: 'hold_ended', note: `Back from hold after ${formatClock(held)}`
+      });
+    }
+    render();
+    return;
+  }
+
+  const label = MARKER_LABELS[kind];
+  live.record.markers.push({ at, kind, note: note ?? `[${formatClock(at)}] ${label}` });
+  if (kind === 'no_further_action') live.record.deadlockStated = true;
+  render();
+}
+
+function endCall() {
+  if (!live) return;
+  const record = live.record;
+  const seconds = elapsed();
+
+  if (live.timer !== null) window.clearInterval(live.timer);
+  stopListening();
+
+  record.durationSeconds = seconds;
+  record.endedAt = new Date().toISOString();
+  record.holdSeconds = holdSecondsFrom(record.markers, seconds);
+
+  live = null;
+
+  if (billableMinutes(record) > 0) {
+    update((s) => {
+      s.facts.calls.push(record);
+      // A stated deadlock is the thing that lets them skip the eight-week wait.
+      if (record.deadlockStated) s.deadlockReceived = true;
+    });
+  } else {
+    render();
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Render + events                                                     */
 /* ------------------------------------------------------------------ */
@@ -613,12 +929,15 @@ function render() {
   let body = '';
   switch (state.step) {
     case 'company': body = stepCompany(pack); break;
+    case 'call': body = stepCall(); break;
     case 'time': body = stepTime(); break;
     case 'extras': body = stepExtras(pack); break;
     case 'figure': body = stepFigure(pack, facts, claim); break;
     case 'documents': body = stepDocuments(pack, facts, claim); break;
     case 'clock': body = stepClock(pack, facts, claim); break;
   }
+
+  if (live && state.step !== 'call') state.step = 'call';
 
   root().innerHTML = `${progress()}${body}
     <footer class="foot">
@@ -630,6 +949,7 @@ function render() {
     </footer>`;
 
   wire();
+  if (live) tick();
 }
 
 function setFact<K extends keyof CaseFacts>(key: K, value: CaseFacts[K]) {
@@ -669,7 +989,30 @@ function wire() {
   });
   liveText('#summary', (s, v) => { s.facts.summary = v; });
 
-  /* Step 2 — the time log */
+  /* Step 2 — the call */
+  on<HTMLButtonElement>('#startCall', 'click', () => beginCall());
+  on<HTMLButtonElement>('#endCall', 'click', () => endCall());
+  on<HTMLButtonElement>('[data-prompt]', 'click', (el) => markCall(el.dataset['prompt'] as MarkerKind));
+  on<HTMLButtonElement>('[data-remove-call]', 'click', (el) =>
+    update((s) => {
+      const id = el.dataset['removeCall'];
+      s.facts.calls = s.facts.calls.filter((c) => c.id !== id);
+    }));
+  on<HTMLInputElement>('#agentName', 'input', (el) => { if (live) live.record.agentName = el.value.trim() || null; });
+  on<HTMLInputElement>('#callRef', 'input', (el) => { if (live) live.record.referenceGiven = el.value.trim() || null; });
+  on<HTMLInputElement>('#noticeGiven', 'change', (el) => { if (live) live.record.noticeGiven = el.checked; });
+  const addNote = () => {
+    const input = document.getElementById('noteText') as HTMLInputElement | null;
+    if (!input || !input.value.trim()) return;
+    appendTranscript('note', input.value);
+    input.value = '';
+  };
+  on<HTMLButtonElement>('#addNote', 'click', addNote);
+  on<HTMLInputElement>('#noteText', 'keydown', (el, ev) => {
+    if ((ev as KeyboardEvent).key === 'Enter') { ev.preventDefault(); addNote(); }
+  });
+
+  /* Step 3 — time logged by hand */
   on<HTMLButtonElement>('#addEvent', 'click', () =>
     update((s) => {
       s.facts.timeEvents.push({ date: todayIso(), minutes: 0, channel: 'phone', description: '' });
@@ -762,6 +1105,7 @@ function wire() {
   on<HTMLButtonElement>('#copyEmail', 'click', (el) => copy('emailBody', el, 'Email copied'));
   on<HTMLButtonElement>('#copyLetter', 'click', (el) => copy('letterText', el, 'Letter copied'));
   on<HTMLButtonElement>('#copyInvoice', 'click', (el) => copy('invoiceText', el, 'Invoice copied'));
+  on<HTMLButtonElement>('#copyCallLog', 'click', (el) => copy('callLogText', el, 'Call log copied'));
   on<HTMLButtonElement>('#copySummary', 'click', (el) => copy('summaryText', el, 'Summary copied'));
   on<HTMLButtonElement>('#openMail', 'click', () => {
     const subject = (document.getElementById('emailSubject') as HTMLInputElement | null)?.value ?? '';

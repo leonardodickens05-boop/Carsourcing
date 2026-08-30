@@ -12,6 +12,7 @@
 
 import type { CaseFacts, Claim, RequestedAmount, RulesPack, TimeEvent } from './types.js';
 import { calculateEntitlement, type CalculateOptions } from './engine.js';
+import { billableMinutes, describeCall, plural, totalCallMinutes } from './call.js';
 import { formatUk } from './dates.js';
 import { formatPence, poundsFromPence } from './money.js';
 
@@ -25,6 +26,11 @@ export const CHANNEL_LABELS: Record<TimeEvent['channel'], string> = {
 
 export function totalMinutes(events: readonly TimeEvent[]): number {
   return events.reduce((sum, e) => sum + (Number.isFinite(e.minutes) ? Math.max(0, e.minutes) : 0), 0);
+}
+
+/** Everything the problem has cost in minutes, timed and hand-logged together. */
+export function allMinutes(facts: CaseFacts): number {
+  return totalCallMinutes(facts.calls) + totalMinutes(facts.timeEvents);
 }
 
 /** Minutes × rate, rounded to the penny once at the end. */
@@ -46,12 +52,35 @@ export const COSTS_NOTE =
   'Money you actually spent because of the problem. This is the part most likely ' +
   'to be paid, and the part most likely to be asked for evidence of — keep the receipts.';
 
-/** The user's logged time, priced at the rate they chose. */
+/** The user's time, timed and hand-logged, priced at the rate they chose. */
 export function calculateTimeRequest(facts: CaseFacts): RequestedAmount {
   const rate = facts.hourlyRatePence;
   const events = facts.timeEvents.filter((e) => e.minutes > 0);
-  if (!rate || rate <= 0 || events.length === 0) {
+  const calls = facts.calls.filter((c) => billableMinutes(c) > 0);
+  if (!rate || rate <= 0 || (events.length === 0 && calls.length === 0)) {
     return emptyRequest('requested_not_owed', TIME_CLAIM_NOTE);
+  }
+
+  const lines: RequestedAmount['lines'] = [];
+
+  // Timed calls are itemised individually: each one carries its own evidence.
+  if (calls.length > 0) {
+    const minutes = totalCallMinutes(calls);
+    const held = calls.reduce((sum, c) => sum + c.holdSeconds, 0);
+    const detail = [...calls]
+      .sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+      .map((c) => describeCall(c, formatUk(c.startedAt.slice(0, 10))))
+      .join('; ');
+    const hours = (minutes / 60).toFixed(2).replace(/\.?0+$/, '');
+    lines.push({
+      rule: 'time_calls_timed',
+      basis:
+        `Calls timed in the app: ${plural(calls.length, 'call')}, ${plural(minutes, 'minute')}` +
+        (Math.round(held / 60) >= 1 ? ` (${Math.round(held / 60)} of them on hold)` : '') +
+        `. ${hours} hours at ${formatPence(rate)} per hour. ${detail}.`,
+      minutes,
+      amount: poundsFromPence(timeAmountPence(minutes, rate))
+    });
   }
 
   const byChannel = new Map<TimeEvent['channel'], TimeEvent[]>();
@@ -61,7 +90,7 @@ export function calculateTimeRequest(facts: CaseFacts): RequestedAmount {
     byChannel.set(event.channel, bucket);
   }
 
-  const lines = [...byChannel.entries()].map(([channel, group]) => {
+  for (const [channel, group] of byChannel.entries()) {
     const minutes = totalMinutes(group);
     const dates = group
       .map((e) => e.date)
@@ -69,15 +98,15 @@ export function calculateTimeRequest(facts: CaseFacts): RequestedAmount {
       .sort();
     const when = dates.length > 0 ? ` (${dates.map(formatUk).join(', ')})` : '';
     const hours = (minutes / 60).toFixed(2).replace(/\.?0+$/, '');
-    return {
+    lines.push({
       rule: `time_${channel}`,
       basis:
-        `${CHANNEL_LABELS[channel]}: ${group.length} occasion${group.length === 1 ? '' : 's'}, ` +
-        `${minutes} minutes${when}. ${hours} hours at ${formatPence(rate)} per hour.`,
+        `${CHANNEL_LABELS[channel]}: ${plural(group.length, 'occasion')}, ` +
+        `${plural(minutes, 'minute')}${when}. ${hours} hours at ${formatPence(rate)} per hour.`,
       minutes,
       amount: poundsFromPence(timeAmountPence(minutes, rate))
-    };
-  });
+    });
+  }
 
   const total = poundsFromPence(lines.reduce((sum, l) => sum + Math.round(l.amount * 100), 0));
   return { total, lines, standing: 'requested_not_owed', note: TIME_CLAIM_NOTE };

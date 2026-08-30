@@ -24,6 +24,7 @@ export function emptyCaseFacts(): CaseFacts {
     providerSlug: null,
     accountType: null,
     summary: '',
+    calls: [],
     timeEvents: [],
     hourlyRatePence: null,
     outOfPocket: [],
@@ -90,9 +91,9 @@ export function findGaps(facts: CaseFacts, extracted?: ExtractedFacts | null): G
     });
   }
 
-  if (facts.timeEvents.length === 0) {
+  if (facts.calls.length === 0 && facts.timeEvents.length === 0) {
     gaps.push({
-      field: 'timeEvents',
+      field: 'calls',
       question: 'How long did you spend on the phone, and on how many separate occasions?',
       why: 'The time log is what the invoice is built from.',
       blocking: false

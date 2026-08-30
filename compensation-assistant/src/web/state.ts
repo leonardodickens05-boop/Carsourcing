@@ -9,7 +9,7 @@
 import type { CaseFacts, RulesPack } from '../types.js';
 import { emptyCaseFacts } from '../facts.js';
 
-export type Step = 'company' | 'time' | 'extras' | 'figure' | 'documents' | 'clock';
+export type Step = 'company' | 'call' | 'time' | 'extras' | 'figure' | 'documents' | 'clock';
 
 export type AppState = {
   step: Step;
@@ -24,7 +24,7 @@ export type AppState = {
   savedAt: string;
 };
 
-const KEY = 'compensation-assistant/case/v2';
+const KEY = 'fair-dues/case/v3';
 export const RETENTION_DAYS = 90;
 
 /** Round anchors, offered as a starting point. None of these is a published rate. */

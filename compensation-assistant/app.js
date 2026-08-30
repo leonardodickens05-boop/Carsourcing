@@ -293,6 +293,158 @@
     };
   }
 
+  // src/call.ts
+  var OPENING_SCRIPT = [
+    {
+      text: "Before we start \u2014 I'm recording this call for my own records.",
+      why: "Say it out loud. It is the honest thing to do, it is usually what they are doing to you, and an ombudsman will not look at a recording you hid."
+    },
+    {
+      text: "Can I take your name, and a reference number for this call?",
+      why: "A named agent and a reference are the two things that stop a company later saying the call never happened."
+    },
+    {
+      text: "I'm also timing this. This is call number {n} about the same problem, and if it isn't fixed today I'll be asking you to cover the time it has cost me.",
+      why: "Puts them on notice while there is still time to fix it. It is a statement of what you intend to do, not a term you are imposing on them \u2014 nobody can be signed up to a rate by being told one."
+    }
+  ];
+  function openingScript(callNumber) {
+    return OPENING_SCRIPT.map((line) => ({
+      ...line,
+      text: line.text.replace("{n}", String(callNumber))
+    }));
+  }
+  var CALL_PROMPTS = [
+    {
+      kind: "hold_started",
+      label: "Put on hold",
+      why: "Hold time is the part they never count. Tap again when they come back."
+    },
+    {
+      kind: "transferred",
+      label: "Transferred",
+      say: "Before you transfer me \u2014 can you tell the next person what we have covered, so I don't start again?",
+      why: "Being passed around, and having to repeat yourself, is the single most quotable thing in a complaint."
+    },
+    {
+      kind: "repeated_myself",
+      label: "Had to repeat myself",
+      why: "Count these. Three is a pattern, and a pattern is what an ombudsman reads."
+    },
+    {
+      kind: "promise_made",
+      label: "They promised something",
+      say: "Can you confirm exactly what will happen, by when, and who is doing it?",
+      why: "A dated, specific promise is evidence. A vague one is not \u2014 so make them make it specific."
+    },
+    {
+      kind: "no_further_action",
+      label: "They said nothing more can be done",
+      say: "So is there anything else you can do for me today? And is that your final position?",
+      why: "A clear no is deadlock. It is what lets you go to the ombudsman without waiting eight weeks."
+    },
+    {
+      kind: "cut_off",
+      label: "Cut off",
+      why: "Log it. A dropped call after a long hold is its own complaint."
+    },
+    {
+      kind: "note",
+      label: "Note something",
+      why: "Anything you want quoted back to them later."
+    }
+  ];
+  var MARKER_LABELS = {
+    hold_started: "Put on hold",
+    hold_ended: "Came back from hold",
+    transferred: "Transferred",
+    cut_off: "Cut off",
+    promise_made: "Promised something",
+    no_further_action: "Said nothing more could be done",
+    repeated_myself: "Had to repeat myself",
+    note: "Note"
+  };
+  function newCallId() {
+    return `call-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  }
+  function newCall(id, startedAt) {
+    return {
+      id,
+      startedAt,
+      endedAt: null,
+      durationSeconds: 0,
+      holdSeconds: 0,
+      agentName: null,
+      referenceGiven: null,
+      noticeGiven: false,
+      deadlockStated: false,
+      markers: [],
+      transcript: []
+    };
+  }
+  function holdSecondsFrom(markers, durationSeconds) {
+    let total = 0;
+    let openedAt = null;
+    for (const marker of [...markers].sort((a, b) => a.at - b.at)) {
+      if (marker.kind === "hold_started" && openedAt === null) openedAt = marker.at;
+      if (marker.kind === "hold_ended" && openedAt !== null) {
+        total += Math.max(0, marker.at - openedAt);
+        openedAt = null;
+      }
+    }
+    if (openedAt !== null) total += Math.max(0, durationSeconds - openedAt);
+    return Math.min(total, durationSeconds);
+  }
+  function billableMinutes(call) {
+    if (call.durationSeconds <= 0) return 0;
+    return Math.max(1, Math.ceil(call.durationSeconds / 60));
+  }
+  function totalCallMinutes(calls) {
+    return calls.reduce((sum, c) => sum + billableMinutes(c), 0);
+  }
+  function plural(n, word, pluralForm) {
+    return `${n} ${n === 1 ? word : pluralForm ?? `${word}s`}`;
+  }
+  function formatClock(seconds) {
+    const s = Math.max(0, Math.floor(seconds));
+    const mm = String(Math.floor(s / 60)).padStart(2, "0");
+    const ss = String(s % 60).padStart(2, "0");
+    return `${mm}:${ss}`;
+  }
+  function countMarkers(call, kind) {
+    return call.markers.filter((m) => m.kind === kind).length;
+  }
+  function anyDeadlock(calls) {
+    return calls.some((c) => c.deadlockStated || countMarkers(c, "no_further_action") > 0);
+  }
+  function describeCall(call, date) {
+    const bits = [`${date}: ${plural(billableMinutes(call), "minute")}`];
+    const heldMinutes = Math.round(call.holdSeconds / 60);
+    if (heldMinutes >= 1) bits.push(`${heldMinutes} of them on hold`);
+    if (call.agentName) bits.push(`spoke to ${call.agentName}`);
+    if (call.referenceGiven) bits.push(`ref ${call.referenceGiven}`);
+    const extras = [];
+    const transfers = countMarkers(call, "transferred");
+    const repeats = countMarkers(call, "repeated_myself");
+    if (transfers > 0) extras.push(`transferred ${plural(transfers, "time")}`);
+    if (repeats > 0) extras.push(`had to explain it again ${plural(repeats, "time")}`);
+    if (countMarkers(call, "cut_off") > 0) extras.push("cut off");
+    if (call.deadlockStated || countMarkers(call, "no_further_action") > 0) {
+      extras.push("told nothing further could be done");
+    }
+    return bits.join(", ") + (extras.length ? ` \u2014 ${extras.join(", ")}` : "");
+  }
+  function renderTranscript(call) {
+    if (call.transcript.length === 0) return "";
+    const speaker = {
+      me: "Me",
+      them: "Them",
+      note: "Note",
+      heard: "Heard"
+    };
+    return call.transcript.map((line) => `[${formatClock(line.at)}] ${speaker[line.speaker]}: ${line.text}`).join("\n");
+  }
+
   // src/claim.ts
   var CHANNEL_LABELS = {
     phone: "On the phone",
@@ -303,6 +455,9 @@
   };
   function totalMinutes(events) {
     return events.reduce((sum, e) => sum + (Number.isFinite(e.minutes) ? Math.max(0, e.minutes) : 0), 0);
+  }
+  function allMinutes(facts) {
+    return totalCallMinutes(facts.calls) + totalMinutes(facts.timeEvents);
   }
   function timeAmountPence(minutes, hourlyRatePence) {
     return Math.round(minutes / 60 * hourlyRatePence);
@@ -315,8 +470,22 @@
   function calculateTimeRequest(facts) {
     const rate = facts.hourlyRatePence;
     const events = facts.timeEvents.filter((e) => e.minutes > 0);
-    if (!rate || rate <= 0 || events.length === 0) {
+    const calls = facts.calls.filter((c) => billableMinutes(c) > 0);
+    if (!rate || rate <= 0 || events.length === 0 && calls.length === 0) {
       return emptyRequest("requested_not_owed", TIME_CLAIM_NOTE);
+    }
+    const lines = [];
+    if (calls.length > 0) {
+      const minutes = totalCallMinutes(calls);
+      const held = calls.reduce((sum, c) => sum + c.holdSeconds, 0);
+      const detail = [...calls].sort((a, b) => a.startedAt.localeCompare(b.startedAt)).map((c) => describeCall(c, formatUk(c.startedAt.slice(0, 10)))).join("; ");
+      const hours = (minutes / 60).toFixed(2).replace(/\.?0+$/, "");
+      lines.push({
+        rule: "time_calls_timed",
+        basis: `Calls timed in the app: ${plural(calls.length, "call")}, ${plural(minutes, "minute")}` + (Math.round(held / 60) >= 1 ? ` (${Math.round(held / 60)} of them on hold)` : "") + `. ${hours} hours at ${formatPence(rate)} per hour. ${detail}.`,
+        minutes,
+        amount: poundsFromPence(timeAmountPence(minutes, rate))
+      });
     }
     const byChannel = /* @__PURE__ */ new Map();
     for (const event of events) {
@@ -324,18 +493,18 @@
       bucket.push(event);
       byChannel.set(event.channel, bucket);
     }
-    const lines = [...byChannel.entries()].map(([channel, group]) => {
+    for (const [channel, group] of byChannel.entries()) {
       const minutes = totalMinutes(group);
       const dates = group.map((e) => e.date).filter((d) => typeof d === "string").sort();
       const when = dates.length > 0 ? ` (${dates.map(formatUk).join(", ")})` : "";
       const hours = (minutes / 60).toFixed(2).replace(/\.?0+$/, "");
-      return {
+      lines.push({
         rule: `time_${channel}`,
-        basis: `${CHANNEL_LABELS[channel]}: ${group.length} occasion${group.length === 1 ? "" : "s"}, ${minutes} minutes${when}. ${hours} hours at ${formatPence(rate)} per hour.`,
+        basis: `${CHANNEL_LABELS[channel]}: ${plural(group.length, "occasion")}, ${plural(minutes, "minute")}${when}. ${hours} hours at ${formatPence(rate)} per hour.`,
         minutes,
         amount: poundsFromPence(timeAmountPence(minutes, rate))
-      };
-    });
+      });
+    }
     const total = poundsFromPence(lines.reduce((sum, l) => sum + Math.round(l.amount * 100), 0));
     return { total, lines, standing: "requested_not_owed", note: TIME_CLAIM_NOTE };
   }
@@ -382,17 +551,16 @@
 
   // src/documents.ts
   function hoursLabel(minutes) {
-    if (minutes < 60) return `${minutes} minutes`;
-    const hours = minutes / 60;
-    const rounded = Math.round(hours * 10) / 10;
-    return `${rounded} hour${rounded === 1 ? "" : "s"}`;
+    if (minutes < 60) return plural(minutes, "minute");
+    const rounded = Math.round(minutes / 60 * 10) / 10;
+    return `${rounded} ${rounded === 1 ? "hour" : "hours"}`;
   }
   function buildEmail(input) {
     const { facts, claim, pack, senderName } = input;
     const today = input.today ?? todayIso();
     const provider = findProvider(pack, facts.providerSlug);
     const brand = provider?.name ?? facts.brand.trim() ?? "your company";
-    const minutes = totalMinutes(facts.timeEvents);
+    const minutes = allMinutes(facts);
     const weeks = pack.policy.complaintDeadlineWeeks;
     const parts = [];
     parts.push(`Dear ${brand},`);
@@ -402,15 +570,36 @@
       parts.push(`What happened:
 ${facts.summary.trim()}`);
     }
-    if (facts.timeEvents.length > 0) {
-      const rows = [...facts.timeEvents].sort((a, b) => (a.date ?? "").localeCompare(b.date ?? "")).map((e) => {
-        const when = e.date ? formatUk(e.date) : "date not recorded";
-        const what = e.description.trim() ? ` \u2014 ${e.description.trim()}` : "";
-        return `- ${when}: ${e.minutes} minutes${what}`;
-      });
+    const rows = [];
+    for (const call of facts.calls) {
+      if (billableMinutes(call) === 0) continue;
+      const day = call.startedAt.slice(0, 10);
+      rows.push({ sort: day, text: `- ${describeCall(call, formatUk(day))}` });
+    }
+    for (const event of facts.timeEvents) {
+      if (event.minutes <= 0) continue;
+      const when = event.date ? formatUk(event.date) : "date not recorded";
+      const what = event.description.trim() ? ` \u2014 ${event.description.trim()}` : "";
+      rows.push({ sort: event.date ?? "9999", text: `- ${when}: ${event.minutes} minutes${what}` });
+    }
+    if (rows.length > 0) {
+      rows.sort((a, b) => a.sort.localeCompare(b.sort));
       parts.push(`Each time I contacted you:
-${rows.join("\n")}`);
+${rows.map((r) => r.text).join("\n")}`);
       parts.push(`That is ${hoursLabel(minutes)} in total.`);
+    }
+    const timedCalls = facts.calls.filter((c) => billableMinutes(c) > 0);
+    if (timedCalls.length > 0) {
+      const announced = timedCalls.filter((c) => c.noticeGiven).length;
+      const one = timedCalls.length === 1;
+      parts.push(
+        `Those durations were timed as the calls happened, not estimated afterwards, and I have a log of each one.` + (announced > 0 ? ` I told your ${one ? "colleague" : "colleagues"} at the start that I was recording.` : "")
+      );
+    }
+    if (anyDeadlock(facts.calls)) {
+      parts.push(
+        `On the last call I was told there was nothing further that could be done. I am treating that as your final position, which means I do not have to wait ${weeks} weeks before taking it to the ombudsman \u2014 but I would rather settle it with you.`
+      );
     }
     if (facts.referenceNumbers.length > 0) {
       parts.push(`Reference numbers I was given: ${facts.referenceNumbers.join(", ")}.`);
@@ -499,7 +688,14 @@ ${senderName}`);
       claim.time
     );
     if (time) sections.push(time);
+    const timedCalls = facts.calls.filter((c) => billableMinutes(c) > 0);
     const terms = [];
+    if (timedCalls.length > 0) {
+      const announced = timedCalls.filter((c) => c.noticeGiven).length;
+      terms.push(
+        `The call durations above were measured at the time, not estimated afterwards, and a timed log of each call is available on request.` + (announced > 0 ? ` I told your ${timedCalls.length === 1 ? "colleague" : "colleagues"} at the start that I was recording.` : "")
+      );
+    }
     if (claim.entitlement.eligible && claim.entitlement.total > 0) {
       terms.push(
         `The scheme compensation above is an existing obligation, not a new claim \u2014 it should have reached me as a bill credit without my asking.`
@@ -555,6 +751,35 @@ ${senderName}`);
     out.push(`TOTAL: ${formatGbp(doc.total)}`);
     out.push("");
     for (const term of doc.terms) out.push(`- ${term}`);
+    return out.join("\n");
+  }
+  function buildCallLog(input) {
+    const { facts } = input;
+    const calls = facts.calls.filter((c) => billableMinutes(c) > 0);
+    if (calls.length === 0) return "";
+    const out = [`Call log \u2014 ${facts.brand.trim()}`, ""];
+    for (const [index, call] of [...calls].sort((a, b) => a.startedAt.localeCompare(b.startedAt)).entries()) {
+      const day = call.startedAt.slice(0, 10);
+      out.push(`Call ${index + 1} \u2014 ${describeCall(call, formatUk(day))}`);
+      if (!call.noticeGiven) {
+        out.push("  (I did not state at the start of this call that I was recording it.)");
+      }
+      for (const marker of [...call.markers].sort((a, b) => a.at - b.at)) {
+        if (marker.kind === "hold_started" || marker.kind === "hold_ended") continue;
+        out.push(`  ${marker.note}`);
+      }
+      const transcript = renderTranscript(call);
+      if (transcript) {
+        out.push("", "  Transcript:", ...transcript.split("\n").map((l) => `  ${l}`));
+      }
+      out.push("");
+    }
+    const repeats = calls.reduce((sum, c) => sum + countMarkers(c, "repeated_myself"), 0);
+    const transfers = calls.reduce((sum, c) => sum + countMarkers(c, "transferred"), 0);
+    const summary = [plural(calls.length, "call")];
+    if (transfers > 0) summary.push(plural(transfers, "transfer"));
+    if (repeats > 0) summary.push(`explained it again ${plural(repeats, "time")}`);
+    out.push(`In total: ${summary.join(", ")}.`);
     return out.join("\n");
   }
 
@@ -771,6 +996,7 @@ ${senderName}`);
       providerSlug: null,
       accountType: null,
       summary: "",
+      calls: [],
       timeEvents: [],
       hourlyRatePence: null,
       outOfPocket: [],
@@ -788,7 +1014,7 @@ ${senderName}`);
   }
 
   // src/web/state.ts
-  var KEY = "compensation-assistant/case/v2";
+  var KEY = "fair-dues/case/v3";
   var RETENTION_DAYS = 90;
   var RATE_PRESETS = [
     { pence: 1e3, label: "\xA310" },
@@ -856,6 +1082,7 @@ ${senderName}`);
   // src/web/main.ts
   var STEPS = [
     { id: "company", label: "The company" },
+    { id: "call", label: "On the call" },
     { id: "time", label: "Your time" },
     { id: "extras", label: "Costs" },
     { id: "figure", label: "Your figure" },
@@ -867,6 +1094,8 @@ ${senderName}`);
   var docTab = "email";
   var downloadsApi = null;
   var downloadsResolved = false;
+  var live = null;
+  var micState = "unknown";
   var root = () => document.getElementById("app");
   var esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   function currentPack(facts) {
@@ -951,12 +1180,127 @@ ${senderName}`);
       <em>Erase everything</em> at the bottom of the page wipes it.</p>
     </div>
 
-    ${nav(null, { step: "time", label: "Continue" }, f.brand.trim().length > 1)}
+    ${nav(null, { step: "call", label: "Continue" }, f.brand.trim().length > 1)}
   </section>`;
+  }
+  function pastCalls() {
+    const calls = state.facts.calls.filter((c) => billableMinutes(c) > 0);
+    if (calls.length === 0) return "";
+    return `<div class="block"><h3>Calls so far</h3>
+    <div class="calls">${[...calls].sort((a, b) => a.startedAt.localeCompare(b.startedAt)).map((c) => `<div class="call-row">
+        <div><strong>${esc(formatUk(c.startedAt.slice(0, 10)))}</strong>
+          <span>${esc(describeCall(c, formatUk(c.startedAt.slice(0, 10))).split(": ").slice(1).join(": "))}</span></div>
+        <button class="btn tiny ghost" data-remove-call="${esc(c.id)}">Remove</button>
+      </div>`).join("")}</div></div>`;
+  }
+  function stepCallIdle() {
+    const brand = state.facts.brand.trim() || "them";
+    const script = openingScript(state.facts.calls.length + 1);
+    return `<section class="card">
+    <h2>Before you dial</h2>
+    <p class="lede">Read these three lines when they pick up. They take fifteen seconds and they
+    are what makes everything afterwards stand up.</p>
+
+    <ol class="script">${script.map((line) => `<li>
+      <p class="script-say">\u201C${esc(line.text)}\u201D</p>
+      <p class="script-why">${esc(line.why)}</p>
+    </li>`).join("")}</ol>
+
+    <div class="notice quiet">
+      <strong>On what that third line is, and is not.</strong>
+      <p>It puts ${esc(brand)} on notice that the clock is running while they can still do
+      something about it. It does not sign them up to anything \u2014 you cannot create a debt by
+      reading terms at someone who never asked for them, and the person on the phone has no
+      authority to commit their employer to paying you. What it does is make the eventual
+      request look like something you warned them about, rather than something invented
+      afterwards.</p>
+    </div>
+
+    <div class="notice quiet">
+      <strong>Recording.</strong>
+      <p>Say out loud that you are recording \u2014 most companies announce it to you, and a recording
+      you hid is one an ombudsman will not look at. The audio never leaves this browser: this page
+      only keeps a text transcript on this device, and <em>Erase everything</em> wipes it.</p>
+    </div>
+
+    <button class="btn primary big" id="startCall">Start the call</button>
+    ${pastCalls()}
+    ${nav("company", { step: "time", label: "Skip \u2014 log time by hand" })}
+  </section>`;
+  }
+  function promptButton(p, onHold) {
+    const isHold = p.kind === "hold_started";
+    const label = isHold && onHold ? "Back from hold" : p.label;
+    return `<button class="prompt ${isHold && onHold ? "active" : ""}" data-prompt="${p.kind}">
+    <strong>${esc(label)}</strong>
+    ${p.say ? `<span class="prompt-say">\u201C${esc(p.say)}\u201D</span>` : ""}
+    <span class="prompt-why">${esc(p.why)}</span>
+  </button>`;
+  }
+  function stepCallLive() {
+    const call = live.record;
+    const onHold = live.onHoldSince !== null;
+    return `<section class="card live">
+    <div class="call-head">
+      <div class="clock ${onHold ? "hold" : ""}">
+        <span class="clock-time" id="callClock">${esc(formatClock(0))}</span>
+        <span class="clock-label">${onHold ? "On hold" : "Call running"}</span>
+      </div>
+      <button class="btn danger" id="endCall">End the call</button>
+    </div>
+
+    <div class="row">
+      <label class="field"><span>Who are you speaking to?</span>
+        <input type="text" id="agentName" value="${esc(call.agentName ?? "")}" placeholder="First name is enough"></label>
+      <label class="field"><span>Reference for this call</span>
+        <input type="text" id="callRef" value="${esc(call.referenceGiven ?? "")}" placeholder="They will have one"></label>
+    </div>
+
+    <label class="check"><input type="checkbox" id="noticeGiven" ${call.noticeGiven ? "checked" : ""}>
+      <span>I told them I am recording</span></label>
+
+    <h3>As it happens</h3>
+    <div class="prompts">${CALL_PROMPTS.filter((p) => p.kind !== "note").map((p) => promptButton(p, onHold)).join("")}</div>
+
+    <h3>Transcript</h3>
+    <p class="hint" id="micState">${esc(MIC_COPY[micState])}</p>
+    <div class="transcript" id="transcript">${renderLiveTranscript()}</div>
+    <div class="note-row">
+      <input type="text" id="noteText" placeholder="Type anything worth quoting later, then press enter">
+      <button class="btn small" id="addNote">Add</button>
+    </div>
+  </section>`;
+  }
+  function renderLiveTranscript() {
+    if (!live) return '<p class="empty">Nothing captured yet.</p>';
+    const who = { me: "Me", them: "Them", note: "Note", heard: "Heard" };
+    const rows = [
+      ...live.record.transcript.map((l) => ({
+        at: l.at,
+        kind: l.speaker,
+        who: who[l.speaker] ?? l.speaker,
+        text: l.text
+      })),
+      ...live.record.markers.map((m) => ({
+        at: m.at,
+        kind: "flag",
+        who: "Flag",
+        text: MARKER_LABELS[m.kind]
+      }))
+    ].sort((a, b) => a.at - b.at);
+    if (rows.length === 0) return '<p class="empty">Nothing captured yet.</p>';
+    return rows.map((r) => `<p class="tline ${esc(r.kind)}">
+    <span class="tat">${esc(formatClock(r.at))}</span>
+    <span class="twho">${esc(r.who)}</span>
+    <span class="ttext">${esc(r.text)}</span></p>`).join("");
+  }
+  function stepCall() {
+    return live ? stepCallLive() : stepCallIdle();
   }
   function stepTime() {
     const events = state.facts.timeEvents;
     const minutes = totalMinutes(events);
+    const timed = allMinutes(state.facts) - minutes;
     const rows = events.map((e, i) => `<div class="event" data-idx="${i}">
     <div class="event-grid">
       <label class="field tight"><span>Date</span>
@@ -973,26 +1317,27 @@ ${senderName}`);
       <input type="text" data-ev-desc="${i}" value="${esc(e.description)}" placeholder="Held 25 minutes, then cut off"></label>
   </div>`).join("");
     return `<section class="card">
-    <h2>How much of your time did they take?</h2>
-    <p class="lede">One entry per call, chat or email. Include the hold time \u2014 that is the part
-    companies never count, and it is usually most of it.</p>
+    <h2>Anything before you had this open?</h2>
+    <p class="lede">${timed > 0 ? `We timed ${esc(formatDuration(timed))} of calls for you. Add anything from before that \u2014
+         earlier calls, chats, emails \u2014 and include the hold time.` : `One entry per call, chat or email. Include the hold time \u2014 that is the part companies
+         never count, and it is usually most of it.`}</p>
 
     <div class="events">${rows || '<p class="empty">No contact logged yet. Add the first one below.</p>'}</div>
     <button class="btn small" id="addEvent">Add a call or message</button>
 
-    ${minutes > 0 ? `<div class="tally">
-      <span>${events.length} contact${events.length === 1 ? "" : "s"}</span>
-      <strong>${esc(formatDuration(minutes))}</strong>
+    ${allMinutes(state.facts) > 0 ? `<div class="tally">
+      <span>${esc(plural(state.facts.calls.length + events.length, "contact"))} in total</span>
+      <strong>${esc(formatDuration(allMinutes(state.facts)))}</strong>
     </div>` : ""}
 
-    ${nav("company", { step: "extras", label: "Continue" })}
+    ${nav("call", { step: "extras", label: "Continue" })}
   </section>`;
   }
   function formatDuration(minutes) {
-    if (minutes < 60) return `${minutes} minutes`;
+    if (minutes < 60) return plural(minutes, "minute");
     const h = Math.floor(minutes / 60);
     const m = minutes % 60;
-    return m === 0 ? `${h} hour${h === 1 ? "" : "s"}` : `${h}h ${m}m`;
+    return m === 0 ? plural(h, "hour") : `${h}h ${m}m`;
   }
   function dateField(id, label, value, hint = "") {
     return `<label class="field"><span>${esc(label)}</span>
@@ -1104,7 +1449,7 @@ ${senderName}`);
     <p class="line-basis">${esc(l.basis)}</p></li>`).join("")}</ul>`;
   }
   function stepFigure(pack, facts, claim) {
-    const minutes = totalMinutes(facts.timeEvents);
+    const minutes = allMinutes(facts);
     const rate = facts.hourlyRatePence;
     const presets = RATE_PRESETS.map((p) => `<label class="choice ${rate === p.pence ? "on" : ""}">
     <input type="radio" name="rate" value="${p.pence}" ${rate === p.pence ? "checked" : ""}>
@@ -1142,7 +1487,7 @@ ${senderName}`);
     <h2>Pick your figure</h2>
     ${minutes > 0 ? `<p class="lede">You logged ${esc(formatDuration(minutes))}. What is an hour of your time worth?
          This is your call \u2014 there is no published rate for it, which is exactly why you get to set it.</p>` : `<p class="lede">You have not logged any time yet, so there is nothing to price.
-         <button class="btn tiny ghost" data-go="time">Go back and add it</button></p>`}
+         <button class="btn tiny ghost" data-go="call">Go back and add it</button></p>`}
 
     ${minutes > 0 ? `<fieldset class="field">
       <legend>Your hourly rate</legend>
@@ -1198,11 +1543,14 @@ ${senderName}`);
     const email = buildEmail(input);
     const invoice = buildInvoice(input);
     const isRegulated = claim.entitlement.eligible && claim.entitlement.total > 0;
+    const callLog = buildCallLog(input);
     const tabs = [
       { id: "email", label: "Email" },
       { id: "invoice", label: "Invoice" },
+      ...callLog ? [{ id: "calllog", label: "Call log" }] : [],
       ...isRegulated ? [{ id: "letter", label: "Formal letter" }] : []
     ];
+    if (docTab === "calllog" && !callLog) docTab = "email";
     let panel = "";
     if (docTab === "email") {
       panel = `<label class="field"><span>Subject</span>
@@ -1222,6 +1570,11 @@ ${senderName}`);
       </div>
       ${!canSave && downloadsResolved ? '<p class="hint">Saving files is switched off where this page is hosted. Copy the invoice as text, or open the app from its own address to download the PDF.</p>' : ""}
       <pre id="invoiceText" class="visually-hidden">${esc(renderInvoiceText(invoice))}</pre>`;
+    } else if (docTab === "calllog") {
+      panel = `<p class="hint">Attach this to the email, or paste it into an ombudsman form. It is
+      facts only \u2014 when, how long, who, and what was said.</p>
+      <pre id="callLogText" class="letter">${esc(callLog)}</pre>
+      <div class="btn-row"><button class="btn primary" id="copyCallLog">Copy the call log</button></div>`;
     } else {
       const letter = buildLetter({
         facts,
@@ -1327,6 +1680,133 @@ ${senderName}`);
 
 Time spent: ${formatGbp(claim.time.total)} requested at my own hourly rate. I am not asserting a right to this figure; it is what the problem cost me in time, which I understand is something you take into account.`;
   }
+  function elapsed() {
+    return live ? Math.floor((Date.now() - live.startedMs) / 1e3) : 0;
+  }
+  function tick() {
+    const clock = document.getElementById("callClock");
+    if (clock) clock.textContent = formatClock(elapsed());
+  }
+  function appendTranscript(speaker, text) {
+    if (!live || !text.trim()) return;
+    live.record.transcript.push({ at: elapsed(), speaker, text: text.trim() });
+    const box = document.getElementById("transcript");
+    if (box) {
+      box.innerHTML = renderLiveTranscript();
+      box.scrollTop = box.scrollHeight;
+    }
+  }
+  var MIC_COPY = {
+    unknown: "Starting the microphone\u2026",
+    listening: "Listening. The microphone cannot tell who is speaking, so lines are logged as heard.",
+    unavailable: "This browser will not transcribe here. Type the bits worth quoting instead \u2014 they carry the same weight.",
+    denied: "Microphone blocked. Type the bits worth quoting instead \u2014 they carry the same weight."
+  };
+  function showMicState() {
+    const label = document.getElementById("micState");
+    if (label) label.textContent = MIC_COPY[micState];
+  }
+  function startListening() {
+    const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
+    if (!Recognition) return "unavailable";
+    try {
+      const recognition = new Recognition();
+      recognition.continuous = true;
+      recognition.interimResults = false;
+      recognition.lang = "en-GB";
+      recognition.onresult = (event) => {
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const result = event.results[i];
+          if (result && result.isFinal && result[0]) appendTranscript("heard", result[0].transcript);
+        }
+      };
+      recognition.onerror = (event) => {
+        micState = event.error === "not-allowed" || event.error === "service-not-allowed" ? "denied" : "unavailable";
+        showMicState();
+      };
+      recognition.onend = () => {
+        if (live && micState === "listening") {
+          try {
+            recognition.start();
+          } catch {
+          }
+        }
+      };
+      recognition.start();
+      if (live) live.recognition = recognition;
+      return "listening";
+    } catch {
+      return "unavailable";
+    }
+  }
+  function stopListening() {
+    if (!live?.recognition) return;
+    const recognition = live.recognition;
+    live.recognition = null;
+    micState = "unknown";
+    try {
+      recognition.stop();
+    } catch {
+    }
+  }
+  function beginCall() {
+    const now = /* @__PURE__ */ new Date();
+    live = {
+      record: newCall(newCallId(), now.toISOString()),
+      startedMs: now.getTime(),
+      onHoldSince: null,
+      timer: null,
+      recognition: null
+    };
+    micState = "unknown";
+    render();
+    micState = startListening();
+    showMicState();
+    live.timer = window.setInterval(tick, 1e3);
+  }
+  function markCall(kind, note) {
+    if (!live) return;
+    const at = elapsed();
+    if (kind === "hold_started") {
+      if (live.onHoldSince === null) {
+        live.onHoldSince = at;
+        live.record.markers.push({ at, kind: "hold_started", note: "Put on hold" });
+      } else {
+        const held = at - live.onHoldSince;
+        live.onHoldSince = null;
+        live.record.markers.push({
+          at,
+          kind: "hold_ended",
+          note: `Back from hold after ${formatClock(held)}`
+        });
+      }
+      render();
+      return;
+    }
+    const label = MARKER_LABELS[kind];
+    live.record.markers.push({ at, kind, note: note ?? `[${formatClock(at)}] ${label}` });
+    if (kind === "no_further_action") live.record.deadlockStated = true;
+    render();
+  }
+  function endCall() {
+    if (!live) return;
+    const record = live.record;
+    const seconds = elapsed();
+    if (live.timer !== null) window.clearInterval(live.timer);
+    stopListening();
+    record.durationSeconds = seconds;
+    record.endedAt = (/* @__PURE__ */ new Date()).toISOString();
+    record.holdSeconds = holdSecondsFrom(record.markers, seconds);
+    live = null;
+    if (billableMinutes(record) > 0) {
+      update((s) => {
+        s.facts.calls.push(record);
+        if (record.deadlockStated) s.deadlockReceived = true;
+      });
+    } else {
+      render();
+    }
+  }
   function render() {
     const facts = factsForCalculation(state);
     const pack = currentPack(facts);
@@ -1335,6 +1815,9 @@ Time spent: ${formatGbp(claim.time.total)} requested at my own hourly rate. I am
     switch (state.step) {
       case "company":
         body = stepCompany(pack);
+        break;
+      case "call":
+        body = stepCall();
         break;
       case "time":
         body = stepTime();
@@ -1352,6 +1835,7 @@ Time spent: ${formatGbp(claim.time.total)} requested at my own hourly rate. I am
         body = stepClock(pack, facts, claim);
         break;
     }
+    if (live && state.step !== "call") state.step = "call";
     root().innerHTML = `${progress()}${body}
     <footer class="foot">
       <p>Published rates: <code>${esc(pack.id)}</code> v<code>${esc(pack.version)}</code>,
@@ -1361,6 +1845,7 @@ Time spent: ${formatGbp(claim.time.total)} requested at my own hourly rate. I am
       <button class="btn tiny ghost" id="wipe">Erase everything</button>
     </footer>`;
     wire();
+    if (live) tick();
   }
   function setFact(key, value) {
     update((s) => {
@@ -1394,6 +1879,35 @@ Time spent: ${formatGbp(claim.time.total)} requested at my own hourly rate. I am
     });
     liveText("#summary", (s, v) => {
       s.facts.summary = v;
+    });
+    on("#startCall", "click", () => beginCall());
+    on("#endCall", "click", () => endCall());
+    on("[data-prompt]", "click", (el) => markCall(el.dataset["prompt"]));
+    on("[data-remove-call]", "click", (el) => update((s) => {
+      const id = el.dataset["removeCall"];
+      s.facts.calls = s.facts.calls.filter((c) => c.id !== id);
+    }));
+    on("#agentName", "input", (el) => {
+      if (live) live.record.agentName = el.value.trim() || null;
+    });
+    on("#callRef", "input", (el) => {
+      if (live) live.record.referenceGiven = el.value.trim() || null;
+    });
+    on("#noticeGiven", "change", (el) => {
+      if (live) live.record.noticeGiven = el.checked;
+    });
+    const addNote = () => {
+      const input = document.getElementById("noteText");
+      if (!input || !input.value.trim()) return;
+      appendTranscript("note", input.value);
+      input.value = "";
+    };
+    on("#addNote", "click", addNote);
+    on("#noteText", "keydown", (el, ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        addNote();
+      }
     });
     on("#addEvent", "click", () => update((s) => {
       s.facts.timeEvents.push({ date: todayIso(), minutes: 0, channel: "phone", description: "" });
@@ -1487,6 +2001,7 @@ Time spent: ${formatGbp(claim.time.total)} requested at my own hourly rate. I am
     on("#copyEmail", "click", (el) => copy("emailBody", el, "Email copied"));
     on("#copyLetter", "click", (el) => copy("letterText", el, "Letter copied"));
     on("#copyInvoice", "click", (el) => copy("invoiceText", el, "Invoice copied"));
+    on("#copyCallLog", "click", (el) => copy("callLogText", el, "Call log copied"));
     on("#copySummary", "click", (el) => copy("summaryText", el, "Summary copied"));
     on("#openMail", "click", () => {
       const subject = document.getElementById("emailSubject")?.value ?? "";

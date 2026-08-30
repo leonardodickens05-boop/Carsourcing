@@ -46,6 +46,44 @@ export type TimeEvent = {
   description: string;
 };
 
+/** Something worth flagging at the moment it happened on a call. */
+export type MarkerKind =
+  | 'hold_started' | 'hold_ended' | 'transferred' | 'cut_off'
+  | 'promise_made' | 'no_further_action' | 'repeated_myself' | 'note';
+
+export type Marker = {
+  /** Seconds since the call started. */
+  at: number;
+  kind: MarkerKind;
+  note: string;
+};
+
+export type TranscriptLine = {
+  at: number;
+  /** `heard` is raw microphone capture — it cannot tell who was speaking. */
+  speaker: 'me' | 'them' | 'note' | 'heard';
+  text: string;
+};
+
+/** One recorded call, with the evidence gathered during it. */
+export type CallRecord = {
+  id: string;
+  startedAt: string;   // ISO datetime
+  endedAt: string | null;
+  /** Wall-clock seconds the call ran. */
+  durationSeconds: number;
+  /** Of which, seconds spent on hold. */
+  holdSeconds: number;
+  agentName: string | null;
+  referenceGiven: string | null;
+  /** Did the user tell them the call was being recorded? */
+  noticeGiven: boolean;
+  /** True once an agent says there is nothing further they can do. */
+  deadlockStated: boolean;
+  markers: Marker[];
+  transcript: TranscriptLine[];
+};
+
 /** Money the user actually spent because of the problem. Receipts exist for these. */
 export type OutOfPocketCost = {
   description: string;
@@ -61,7 +99,9 @@ export type CaseFacts = {
 
   /** What happened, in the user's own words. Never used to derive a figure. */
   summary: string;
-  /** Every call, chat and email the problem cost the user. */
+  /** Calls timed and recorded in the app. */
+  calls: CallRecord[];
+  /** Time the user logged by hand, for contacts made before they had the app. */
   timeEvents: TimeEvent[];
   /** What the user decided their time is worth. Their choice, not a published rate. */
   hourlyRatePence: number | null;

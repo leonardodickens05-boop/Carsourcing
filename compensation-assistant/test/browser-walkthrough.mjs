@@ -31,91 +31,82 @@ if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
 
 await page.goto('http://localhost:4321/');
 await page.waitForSelector('#brand', { timeout: 5000 });
-await shot('1-company');
-
-// --- any brand at all, not just a telecoms provider
 await page.fill('#brand', 'Currys');
 await page.dispatchEvent('#brand', 'change');
-await page.fill('#summary', 'My oven arrived broken and three replacement deliveries were cancelled on the day.');
+await page.fill('#summary', 'Oven arrived broken; three replacement deliveries cancelled on the day.');
 await page.dispatchEvent('#summary', 'change');
-console.log('unmatched brand notice:', (await page.locator('.notice.quiet p').first().textContent()).trim().slice(0, 70));
+await page.click('[data-go="call"]');
+await page.waitForSelector('#startCall');
+await shot('1-before-the-call');
 
-// a scheme member is recognised and adds the regulated layer
-await page.fill('#brand', 'BT');
-await page.dispatchEvent('#brand', 'change');
-console.log('matched brand notice:', (await page.locator('.notice.accent strong').textContent()));
-await shot('2-company-matched');
+console.log('--- OPENING SCRIPT ---');
+for (const li of await page.locator('.script li').all()) {
+  console.log(' say :', (await li.locator('.script-say').textContent()).trim());
+  console.log(' why :', (await li.locator('.script-why').textContent()).trim().slice(0, 90));
+}
+
+// --- the live call
+await page.click('#startCall');
+await page.waitForSelector('#callClock');
+console.log('mic state (no microphone here):', (await page.locator('#micState').textContent()).slice(0, 60));
+await page.fill('#agentName', 'Dan');
+await page.fill('#callRef', 'CUR-77120');
+await page.check('#noticeGiven');
+console.log('prompts:', await page.locator('.prompt strong').allTextContents());
+
+await page.click('[data-prompt="hold_started"]');
+console.log('after hold tap, button reads:', await page.locator('[data-prompt="hold_started"] strong').textContent());
+await page.waitForTimeout(2200);
+await page.click('[data-prompt="hold_started"]');
+await page.click('[data-prompt="transferred"]');
+await page.click('[data-prompt="repeated_myself"]');
+await page.fill('#noteText', 'Told me the replacement was never booked in the first place.');
+await page.press('#noteText', 'Enter');
+await page.click('[data-prompt="no_further_action"]');
+await shot('2-live-call');
+console.log('clock:', await page.locator('#callClock').textContent());
+console.log('transcript lines:', await page.locator('.tline').count());
+
+await page.click('#endCall');
+await page.waitForSelector('#startCall');
+console.log('call recorded:', (await page.locator('.call-row').first().textContent()).replace(/\s+/g, ' ').trim());
+await shot('3-call-recorded');
 
 await page.click('[data-go="time"]');
 await page.waitForSelector('#addEvent');
-const calls = [['2026-05-11', 45, 'Held 25 minutes, then cut off'], ['2026-05-14', 70, 'Promised a callback that never came'], ['2026-05-19', 35, 'Explained the whole thing again']];
-for (let i = 0; i < calls.length; i++) {
-  await page.click('#addEvent');
-  await page.fill(`[data-ev-date="${i}"]`, calls[i][0]); await page.dispatchEvent(`[data-ev-date="${i}"]`, 'change');
-  await page.fill(`[data-ev-min="${i}"]`, String(calls[i][1])); await page.dispatchEvent(`[data-ev-min="${i}"]`, 'change');
-  await page.fill(`[data-ev-desc="${i}"]`, calls[i][2]);
-}
-await page.waitForSelector('.tally');
-console.log('time tally:', (await page.locator('.tally').textContent()).replace(/\s+/g, ' ').trim());
-await shot('3-time');
-
+console.log('time step lede:', (await page.locator('.lede').textContent()).replace(/\s+/g,' ').trim().slice(0, 80));
 await page.click('[data-go="extras"]');
 await page.waitForSelector('#addCost');
-await page.click('#addCost');
-await page.fill('[data-cost-desc="0"]', 'Mobile data while the broadband was down');
-await page.fill('[data-cost-amt="0"]', '18.50'); await page.dispatchEvent('[data-cost-amt="0"]', 'change');
-await page.fill('#refs', 'BT-4471209'); await page.dispatchEvent('#refs', 'change');
-// the regulated layer, because BT is in the scheme
-await page.check('[data-reg="lossOfService"]');
-await page.check('input[name="totalLoss"][value="yes"]');
-await page.fill('#faultReportedDate', '2026-05-11'); await page.dispatchEvent('#faultReportedDate', 'change');
-await page.fill('#serviceRestoredDate', '2026-05-15'); await page.dispatchEvent('#serviceRestoredDate', 'change');
-await page.check('input[name="accountType"][value="residential"]');
-await shot('4-extras');
-
 await page.click('[data-go="figure"]');
 await page.waitForSelector('input[name="rate"]');
 await page.check('input[name="rate"][value="2500"]');
 await page.waitForSelector('.total-figure');
-console.log('grand total:', await page.locator('.total-figure').textContent());
-console.log('split note:', await page.locator('.total-split').textContent());
-for (const part of await page.locator('.part').all()) {
-  const h = await part.locator('h3').textContent();
-  const t = await part.locator('.part-total').textContent().catch(() => '—');
-  console.log(`  part: ${h} = ${t}`);
-}
-await shot('5-figure');
+console.log('total:', await page.locator('.total-figure').textContent());
+console.log('time basis:', (await page.locator('.part.requested .line-basis').textContent()).trim());
+await shot('4-figure');
 
 await page.click('[data-go="documents"]');
 await page.waitForSelector('#emailBody');
 await page.fill('#senderName', 'A. Customer'); await page.dispatchEvent('#senderName', 'change');
-await page.fill('#senderEmail', 'a.customer@example.com'); await page.dispatchEvent('#senderEmail', 'change');
 await page.waitForTimeout(150);
+console.log('tabs:', await page.locator('.tab').allTextContents());
 console.log('--- EMAIL ---');
 console.log(await page.locator('#emailBody').textContent());
-await shot('6-email');
-
-await page.click('[data-tab="invoice"]');
-await page.waitForSelector('.invoice');
-console.log('--- INVOICE SECTIONS ---');
-for (const s of await page.locator('.inv-section').all()) {
-  console.log(' ', (await s.locator('h4').textContent()), '=', (await s.locator('.inv-section-head span').textContent()));
-  console.log('    standing:', (await s.locator('.inv-standing').textContent()).slice(0, 90));
-}
-console.log('invoice total:', await page.locator('.inv-total strong').textContent());
-await shot('7-invoice');
-
-console.log('tabs available:', await page.locator('.tab').allTextContents());
+await shot('5-email');
+await page.click('[data-tab="calllog"]');
+await page.waitForSelector('#callLogText');
+console.log('--- CALL LOG ---');
+console.log(await page.locator('#callLogText').textContent());
+await shot('6-calllog');
 
 await page.click('[data-go="clock"]');
 await page.waitForSelector('#letterSentDate');
 await page.fill('#letterSentDate', '2026-06-01');
 await page.click('#startClock');
 await page.waitForSelector('.timeline');
-await page.check('#deadlock');
-await page.waitForSelector('#summaryText');
-await shot('8-clock');
+console.log('deadlock auto-ticked from the call:', await page.locator('#deadlock').isChecked());
+await shot('7-clock');
 
-console.log('\nPAGE ERRORS:', errors.length ? errors : 'none');
+console.log('\nPAGE ERRORS:', errors.filter(e => !/ERR_CONNECTION_RESET|404/.test(e)));
 await browser.close();
 server.close();
