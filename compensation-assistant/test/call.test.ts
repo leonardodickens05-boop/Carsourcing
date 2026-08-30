@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  OPENING_SCRIPT, CALL_PROMPTS, openingScript, newCall, holdSecondsFrom,
+  CALL_PROMPTS, openingScript, newCall, holdSecondsFrom, agreementFrom, anyRefusal, hasEvidence,
   billableMinutes, totalCallMinutes, formatClock, anyDeadlock, describeCall, renderTranscript
 } from '../src/call.js';
 import { buildClaim, allMinutes } from '../src/claim.js';
@@ -13,18 +13,19 @@ const pack = loadPack();
 const ASOF = '2026-06-01';
 
 function call(over: Partial<CallRecord> = {}): CallRecord {
-  return { ...newCall('c1', '2026-05-11T09:00:00.000Z'), durationSeconds: 1500, ...over };
+  return { ...newCall('c1', '2026-05-11T09:00:00.000Z', 'phone'), durationSeconds: 1500, ...over };
 }
 const marker = (at: number, kind: Marker['kind'], note = ''): Marker => ({ at, kind, note: note || kind });
 
 describe('the opening script', () => {
   test('states facts, and never claims the company has agreed to anything', () => {
-    const lines = openingScript(3);
+    const lines = openingScript(3, '£25.00');
     const all = lines.map((l) => `${l.text} ${l.why}`).join(' ').toLowerCase();
 
-    assert.match(lines[0]!.text, /recording this call/i);
-    assert.match(lines[2]!.text, /call number 3/);
+    assert.match(lines[0]!.text, /recording this/i);
+    assert.match(lines[2]!.text, /contact number 3/);
     assert.match(lines[2]!.text, /I'll be asking you to cover the time/);
+    assert.match(lines[2]!.text, /£25\.00 an hour/, 'the rate is named up front');
 
     // The thing that would make the invoice a lie.
     for (const forbidden of [
@@ -35,8 +36,14 @@ describe('the opening script', () => {
     }
   });
 
-  test('says out loud why the rate cannot simply be imposed', () => {
-    assert.match(OPENING_SCRIPT[2]!.why, /nobody can be signed up to a rate by being told one/i);
+  test('says out loud that naming the rate does not bind them', () => {
+    assert.match(openingScript(1, '£25.00')[2]!.why, /does not sign them up to it/i);
+  });
+
+  test('adapts to how the user is getting in touch', () => {
+    assert.match(openingScript(1, '£25.00', 'phone')[0]!.text, /recording this/i);
+    assert.match(openingScript(1, '£25.00', 'email')[0]!.text, /keeping a record of this correspondence/i);
+    assert.match(openingScript(1, '£25.00', 'email')[1]!.text, /reference number for this complaint/i);
   });
 });
 
@@ -46,6 +53,22 @@ describe('the in-call prompts', () => {
     for (const forbidden of ['we can both agree', 'would you agree', 'do you agree', 'you agree that']) {
       assert.ok(!said.includes(forbidden), `prompts must not coach "${forbidden}"`);
     }
+  });
+
+  test('the user states their own position in the first person', () => {
+    const prompt = CALL_PROMPTS.find((p) => p.kind === 'position_stated');
+    assert.match(String(prompt?.say), /^I want to be clear/);
+    assert.match(String(prompt?.say), /I consider this time wasted/);
+    // Their view of their own time, not a characterisation they need the agent to co-sign.
+    assert.doesNotMatch(String(prompt?.say), /we (can |both )?agree/i);
+    assert.match(String(prompt?.why), /it is your statement, not theirs/i);
+  });
+
+  test('there is a prompt that just asks for the money', () => {
+    const prompt = CALL_PROMPTS.find((p) => p.kind === 'compensation_requested');
+    assert.match(String(prompt?.say), /compensate me for the time/i);
+    assert.match(String(prompt?.say), /\{rate\}/, 'the rate is filled in from what the user chose');
+    assert.match(String(prompt?.why), /a yes from a named person/i);
   });
 
   test('the deadlock prompt asks the question that actually unlocks the ombudsman', () => {
@@ -131,6 +154,81 @@ describe('call arithmetic', () => {
   });
 });
 
+describe('asking, and what they answered', () => {
+  test('a recorded yes is the only thing that upgrades a request', () => {
+    const base = facts({ hourlyRatePence: 2000, calls: [call({ durationSeconds: 1800 })] });
+    assert.equal(buildClaim(base, pack, { asOf: ASOF }).time.standing, 'requested_not_owed');
+    assert.equal(buildClaim(base, pack, { asOf: ASOF }).agreedOnCall, null);
+
+    const agreed = facts({
+      hourlyRatePence: 2000,
+      calls: [call({
+        durationSeconds: 1800, compensationAsked: true, compensationOutcome: 'agreed',
+        agentName: 'Dan', referenceGiven: 'REF-991', agreedAmountPence: 1500
+      })]
+    });
+    const claim = buildClaim(agreed, pack, { asOf: ASOF });
+    assert.equal(claim.time.standing, 'agreed_on_call');
+    assert.deepEqual(claim.agreedOnCall, { by: 'Dan', on: '2026-05-11', amount: 15, reference: 'REF-991' });
+  });
+
+  test('a figure they named becomes the figure claimed', () => {
+    // 30 minutes at £20 is £10, but Dan said £15. He said £15.
+    const f = facts({
+      hourlyRatePence: 2000,
+      calls: [call({
+        durationSeconds: 1800, compensationAsked: true, compensationOutcome: 'agreed',
+        agentName: 'Dan', agreedAmountPence: 1500
+      })]
+    });
+    const claim = buildClaim(f, pack, { asOf: ASOF });
+    assert.equal(claim.time.total, 15);
+    assert.equal(claim.grandTotal, 15);
+    assert.equal(claim.time.lines.length, 1);
+    assert.match(claim.time.lines[0]!.basis, /agreed by Dan on 11 May 2026/);
+    assert.match(claim.time.lines[0]!.basis, /For reference, the time itself/,
+      'the working is kept as supporting detail');
+  });
+
+  test('a yes with no figure leaves the computed time standing', () => {
+    const f = facts({
+      hourlyRatePence: 2000,
+      calls: [call({ durationSeconds: 1800, compensationAsked: true, compensationOutcome: 'agreed' })]
+    });
+    const claim = buildClaim(f, pack, { asOf: ASOF });
+    assert.equal(claim.time.total, 10);
+    assert.equal(claim.time.standing, 'agreed_on_call');
+  });
+
+  test('being refused, or passed on, changes nothing about the standing', () => {
+    for (const outcome of ['refused', 'referred'] as const) {
+      const f = facts({
+        hourlyRatePence: 2000,
+        calls: [call({ compensationAsked: true, compensationOutcome: outcome })]
+      });
+      const claim = buildClaim(f, pack, { asOf: ASOF });
+      assert.equal(claim.agreedOnCall, null, outcome);
+      assert.equal(claim.time.standing, 'requested_not_owed', outcome);
+    }
+    assert.equal(anyRefusal([call({ compensationOutcome: 'refused' })]), true);
+    assert.equal(anyRefusal([call({ compensationOutcome: 'referred' })]), false);
+  });
+
+  test('the most recent agreement is the one that counts', () => {
+    const agreement = agreementFrom([
+      call({ startedAt: '2026-05-11T09:00:00.000Z', compensationOutcome: 'agreed', agentName: 'Dan' }),
+      call({ startedAt: '2026-05-19T09:00:00.000Z', compensationOutcome: 'agreed', agentName: 'Priya' })
+    ]);
+    assert.equal(agreement?.by, 'Priya');
+  });
+
+  test('an agreement with no figure named is still an agreement', () => {
+    const agreement = agreementFrom([call({ compensationOutcome: 'agreed', agentName: 'Dan' })]);
+    assert.equal(agreement?.amount, null);
+    assert.equal(agreement?.by, 'Dan');
+  });
+});
+
 describe('timed calls in the figure', () => {
   test('priced alongside time logged by hand', () => {
     const f = facts({
@@ -155,6 +253,23 @@ describe('timed calls in the figure', () => {
   test('a call with no duration is not priced', () => {
     const f = facts({ hourlyRatePence: 2500, calls: [call({ durationSeconds: 0 })] });
     assert.equal(buildClaim(f, pack, { asOf: ASOF }).time.total, 0);
+  });
+
+  test('a short call that ended in an agreement is never thrown away', () => {
+    // Forty seconds, rounding to nothing, but a named person said yes to £50.
+    // That is the most valuable record in the case.
+    const short = call({
+      durationSeconds: 0, compensationAsked: true, compensationOutcome: 'agreed',
+      agentName: 'Dan', agreedAmountPence: 5000
+    });
+    assert.equal(hasEvidence(short), true);
+    const claim = buildClaim(facts({ hourlyRatePence: 2500, calls: [short] }), pack, { asOf: ASOF });
+    assert.equal(claim.time.total, 50);
+    assert.equal(claim.agreedOnCall?.by, 'Dan');
+  });
+
+  test('an empty call carries nothing and is dropped', () => {
+    assert.equal(hasEvidence(call({ durationSeconds: 0 })), false);
   });
 });
 
@@ -217,6 +332,51 @@ describe('what the documents say about a recorded call', () => {
     const { f, claim } = scenario({ noticeGiven: false });
     const log = buildCallLog({ facts: f, claim, pack, senderName: 'A. Customer', today: ASOF });
     assert.match(log, /did not state at the start of this call that I was recording/);
+  });
+
+  test('the email quotes the warning as a fact, not as consent', () => {
+    const { f, claim } = scenario({ rateStatedPence: 2500, rateStatedAt: 45 });
+    const body = buildEmail({ facts: f, claim, pack, senderName: 'A. Customer', today: ASOF }).body;
+    assert.match(body, /On 11 May 2026, 00:45 into the call, I said/);
+    assert.match(body, /£25\.00 an hour/);
+    assert.match(body, /not suggesting that bound you to anything/i);
+    assert.doesNotMatch(body.toLowerCase(), /you agreed|by continuing|you accepted/);
+  });
+
+  test('a real agreement leads the invoice, and is described as what it is', () => {
+    const { f, claim } = scenario({
+      compensationAsked: true, compensationOutcome: 'agreed', agreedAmountPence: 5000
+    });
+    const doc = buildInvoice({ facts: f, claim, pack, senderName: 'A. Customer', today: ASOF });
+    const section = doc.sections.find((s) => /agreed on the call/i.test(s.title));
+    assert.ok(section, 'the agreement gets its own section');
+    assert.match(section!.standing, /Agreed by Dan on 11 May 2026, reference REF-991/);
+    assert.match(section!.standing, /not an inference drawn from the conversation/);
+    // The "requested, not owed" framing is gone, because it is no longer accurate.
+    assert.ok(!doc.sections.some((s) => /Requested, not owed/.test(s.standing)));
+    assert.ok(doc.terms.some((t) => /asking you to honour that/.test(t)));
+
+    // The disclaimer that would now contradict the section above it.
+    const email = buildEmail({ facts: f, claim, pack, senderName: 'A. Customer', today: ASOF });
+    assert.match(email.body, /for my time as agreed/);
+    assert.doesNotMatch(email.body, /not claiming you are obliged to pay it/);
+  });
+
+  test('with no agreement the invoice keeps the honest framing', () => {
+    const { f, claim } = scenario({ compensationAsked: true, compensationOutcome: 'refused' });
+    const doc = buildInvoice({ facts: f, claim, pack, senderName: 'A. Customer', today: ASOF });
+    assert.ok(doc.sections.some((s) => /Requested, not owed/.test(s.standing)));
+    assert.ok(doc.terms.some((t) => /not asserting a contractual right/.test(t)));
+  });
+
+  test('the call log records the ask and the answer', () => {
+    const { f, claim } = scenario({
+      rateStatedPence: 2500, rateStatedAt: 30,
+      compensationAsked: true, compensationOutcome: 'agreed', agreedAmountPence: 5000
+    });
+    const log = buildCallLog({ facts: f, claim, pack, senderName: 'A. Customer', today: ASOF });
+    assert.match(log, /I stated my rate of £25\.00 an hour at 00:30\./);
+    assert.match(log, /I asked them to cover the time\. They agreed to £50\.00\./);
   });
 
   test('the invoice notes that durations were measured', () => {

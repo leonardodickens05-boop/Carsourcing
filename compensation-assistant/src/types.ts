@@ -49,7 +49,10 @@ export type TimeEvent = {
 /** Something worth flagging at the moment it happened on a call. */
 export type MarkerKind =
   | 'hold_started' | 'hold_ended' | 'transferred' | 'cut_off'
-  | 'promise_made' | 'no_further_action' | 'repeated_myself' | 'note';
+  | 'promise_made' | 'no_further_action' | 'repeated_myself' | 'note'
+  // Putting your own position on the record, and asking for the money.
+  | 'rate_stated' | 'position_stated' | 'compensation_requested'
+  | 'compensation_agreed' | 'compensation_refused' | 'compensation_referred';
 
 export type Marker = {
   /** Seconds since the call started. */
@@ -65,9 +68,15 @@ export type TranscriptLine = {
   text: string;
 };
 
-/** One recorded call, with the evidence gathered during it. */
+export type ConversationChannel = 'phone' | 'chat' | 'email' | 'in_person';
+
+/** What the other side said when asked to cover the time. */
+export type CompensationOutcome = 'agreed' | 'refused' | 'referred';
+
+/** One recorded conversation, with the evidence gathered during it. */
 export type CallRecord = {
   id: string;
+  channel: ConversationChannel;
   startedAt: string;   // ISO datetime
   endedAt: string | null;
   /** Wall-clock seconds the call ran. */
@@ -78,6 +87,19 @@ export type CallRecord = {
   referenceGiven: string | null;
   /** Did the user tell them the call was being recorded? */
   noticeGiven: boolean;
+  /**
+   * The rate the user said out loud, and how far into the call they said it.
+   * Evidence that they were warned while they could still act — not evidence
+   * that they accepted anything.
+   */
+  rateStatedPence: number | null;
+  rateStatedAt: number | null;
+  /** Did the user actually ask them to cover the time, in as many words? */
+  compensationAsked: boolean;
+  /** What they said back. A real yes is worth more than any amount of inference. */
+  compensationOutcome: CompensationOutcome | null;
+  /** Where they agreed a specific figure. */
+  agreedAmountPence: number | null;
   /** True once an agent says there is nothing further they can do. */
   deadlockStated: boolean;
   markers: Marker[];
@@ -159,8 +181,16 @@ export type Entitlement = {
 export type RequestedAmount = {
   total: number;
   lines: Array<{ rule: string; basis: string; minutes?: number; amount: number }>;
-  standing: 'requested_not_owed' | 'reimbursement_requested';
+  standing: 'requested_not_owed' | 'reimbursement_requested' | 'agreed_on_call';
   note: string;
+};
+
+/** A promise someone actually made, as opposed to one inferred from silence. */
+export type AgreedOnCall = {
+  by: string | null;
+  on: string;
+  amount: number | null;
+  reference: string | null;
 };
 
 /** Everything the case comes to, with each part's standing attached. */
@@ -171,6 +201,12 @@ export type Claim = {
   time: RequestedAmount;
   /** Money actually spent. Recoverable in principle, with receipts. */
   costs: RequestedAmount;
+  /**
+   * Set where a named person said yes to covering the time. This is the only
+   * thing in the app that turns a request into something they committed to,
+   * and it only ever comes from the user recording an actual answer.
+   */
+  agreedOnCall: AgreedOnCall | null;
   /** Entitlement + time + costs. */
   grandTotal: number;
 };

@@ -10,13 +10,36 @@ published rates behind it.
 
 ## On the call
 
-The centre of the product. Before dialling you get three lines to read out; from
-the moment you start the call a clock runs, hold time accumulates when you flag
-it, and one tap logs a transfer, a repeated explanation, a broken promise or a
-flat refusal. Live transcription runs where the browser allows it — the
-microphone cannot separate the speakers, so captured lines are logged as *heard*
-rather than attributed. Where it is blocked, you type the quotable bits and
-everything else still works.
+The centre of the product. Pick how you are getting in touch — phone, live chat,
+email, or in a shop — pick your rate, and you get three lines to open with,
+worded for that channel. From the moment you start, a clock runs, hold time
+accumulates when you flag it, and one tap logs a transfer, a repeated
+explanation, a broken promise or a flat refusal. Live transcription runs where
+the browser allows it — the microphone cannot separate the speakers, so captured
+lines are logged as *heard* rather than attributed. Where it is blocked, you type
+the quotable bits and everything else still works.
+
+### Ask them, and record what they said
+
+Two prompts matter more than the rest.
+
+**Put your position on the record** — *"I want to be clear, for my own records:
+I don't think this is being resolved, and I consider this time wasted."* Your own
+view, said at the time, timestamped. That is evidence of what you thought while
+it was happening, and it works precisely because it is your statement rather than
+one you needed them to co-sign.
+
+**Ask them to cover the time** — *"I'd like you to compensate me for the time
+this has taken. As I said at the start, I'm asking for £25 an hour. Can you do
+that?"* Then record the answer: agreed, refused, or passed on.
+
+A recorded yes from a named person is the only thing in the app that turns a
+request into a commitment. When it happens, the invoice leads with it — *"Agreed
+by Dan on 30 August 2026, reference CUR-77120"* — the "requested, not owed"
+framing disappears because it is no longer accurate, and if they named a figure
+that figure becomes the amount claimed, with the time calculation kept as
+supporting detail. A refusal changes nothing about the standing, and pairs with
+the deadlock question to get you to the ombudsman without waiting.
 
 A measured call beats a remembered one, and it changes what the documents can
 say: not "about half an hour, I think", but 34 minutes, 19 of them on hold,
@@ -26,19 +49,29 @@ spoke to Dan, ref CUR-77120, transferred twice.
 
 The three lines state that you are recording, ask for a name and a reference,
 and put the company on notice that you are timing the call and will be asking
-them to cover it. All three are statements of fact and all three are useful
-later.
+them to cover it **at a named rate**. All three are statements of fact and all
+three are useful later — the rate is timestamped into the call log, and the email
+quotes it back: *"On 30 August 2026, 00:45 into the call, I said that if it was
+not resolved I would be asking you to cover my time at £25.00 an hour. I am not
+suggesting that bound you to anything — I am pointing out that the request below
+is not coming out of nowhere."*
 
 **It is not a contract, and the app never pretends it is.** Reciting terms at
 someone who never asked for them creates no obligation — there is no offer, no
-acceptance, and nothing given in return — and a frontline agent has no authority
-to commit their employer to paying anyone. So there is no "by continuing this
-call you agree to my hourly rate", and none of the in-call prompts is a leading
-question designed to make an agent appear to consent. "Can we agree my time has
-been wasted?" gets a sympathetic noise from someone whose job is sympathetic
-noises, and an invoice resting on it asserts a debt that does not exist — which
-is the one thing that would end the product the first time a company pushed
-back.
+acceptance, and nothing given in return. Implied consent needs the other side to
+have known the terms and been genuinely free to reject them; a call-centre agent
+cannot hang up and cannot bind their employer, so neither limb is met. There is
+therefore no "by continuing this call you agree to my hourly rate", and no prompt
+is a leading question designed to make an agent appear to consent.
+
+The distinction the app draws is between the two phrasings people reach for.
+*"**I** consider this time wasted"* is the user's own contemporaneous position —
+evidence, and built in. *"**We can both agree** we're not progressing"* is
+fishing for a yes in order to re-characterise it later as assent to a payment
+term the agent never heard as one. An invoice resting on that asserts a debt that
+does not exist, and the user is the one holding it when a company pushes back.
+The honest route to the same place is to ask outright and log the answer, which
+is what the compensation prompt does.
 
 What the prompts ask for instead are facts a company cannot argue with: a named
 agent, a reference number, a dated and specific promise, and *"is there anything
@@ -97,7 +130,7 @@ can reach a calculation. No model is called yet.
 
 | Build-order step | State |
 | --- | --- |
-| 1. Rules engine + tests | Done — 111 tests, pure functions, no UI, no model |
+| 1. Rules engine + tests | Done — 124 tests, pure functions, no UI, no model |
 | 2. Manual intake → calculation → documents | Done — the wizard in `index.html` |
 | 3. Transcription and extraction | Contract and validation done; audio not wired |
 | 4. Clock and nudge emails | Clock and escalation done in-app; email nudges need a backend |
@@ -113,7 +146,7 @@ src/
   dates.ts        UTC calendar-date arithmetic and full-working-day counting
   money.ts        integer pence in, pounds out — no float drift
   engine.ts       calculateEntitlement: published rates only
-  call.ts         the script, the prompts, and call arithmetic
+  call.ts         channels, the script, the prompts, and call arithmetic
   claim.ts        the time and cost requests, and the three-part total
   brand.ts        free text → scheme member, deliberately conservative
   rules.ts        pack loading, and picking the pack in force on a given date
@@ -132,7 +165,7 @@ build-artifact.mjs  bundles the wizard into one self-contained HTML file
 
 ```bash
 npm install
-npm test              # 111 tests
+npm test              # 124 tests
 npm run build         # typecheck + bundle the wizard into app.js
 npx serve .           # any static server; open the folder
 npm run test:browser  # optional: walks the whole wizard in a real browser
@@ -213,6 +246,11 @@ Worth filling in — it is the weakest part of the escalation step.
   there are no email nudges at week 4 and week 8.
 - **Attaching the invoice to the email.** The email says an invoice is attached;
   the user attaches the downloaded PDF themselves.
+- **Dialling and recording the call itself.** The app times and transcribes what
+  the browser hears; it cannot place a call or capture the audio stream. Doing
+  that properly needs telephony (Twilio or similar) plus per-jurisdiction consent
+  handling, since recording rules differ by country and a two-party-consent
+  jurisdiction makes a silent recording unlawful.
 - **Audio capture.** The app times calls and transcribes live where the browser
   allows it, but it never records audio. The documents are written to match:
   they claim a timed log, and mention recording only where the user ticked that

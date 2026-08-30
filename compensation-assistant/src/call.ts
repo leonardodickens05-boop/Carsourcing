@@ -13,7 +13,10 @@
  * nothing here coaches the user toward extracting apparent agreement.
  */
 
-import type { CallRecord, Marker, MarkerKind, TranscriptLine } from './types.js';
+import type {
+  AgreedOnCall, CallRecord, CompensationOutcome, ConversationChannel,
+  Marker, MarkerKind, TranscriptLine
+} from './types.js';
 
 /* ------------------------------------------------------------------ */
 /* Before the call                                                     */
@@ -21,27 +24,64 @@ import type { CallRecord, Marker, MarkerKind, TranscriptLine } from './types.js'
 
 export type ScriptLine = { text: string; why: string };
 
-/** Read these at the start. Both are statements of fact, and both are useful later. */
-export const OPENING_SCRIPT: ScriptLine[] = [
-  {
-    text: 'Before we start — I\'m recording this call for my own records.',
-    why: 'Say it out loud. It is the honest thing to do, it is usually what they are doing to you, and an ombudsman will not look at a recording you hid.'
-  },
-  {
-    text: 'Can I take your name, and a reference number for this call?',
-    why: 'A named agent and a reference are the two things that stop a company later saying the call never happened.'
-  },
-  {
-    text: 'I\'m also timing this. This is call number {n} about the same problem, and if it isn\'t fixed today I\'ll be asking you to cover the time it has cost me.',
-    why: 'Puts them on notice while there is still time to fix it. It is a statement of what you intend to do, not a term you are imposing on them — nobody can be signed up to a rate by being told one.'
-  }
+export const CHANNELS: Array<{ id: ConversationChannel; label: string; verb: string; hint: string }> = [
+  { id: 'phone', label: 'Phone call', verb: 'Say', hint: 'Timed live, with the transcript running.' },
+  { id: 'chat', label: 'Live chat', verb: 'Paste', hint: 'Timed live. Paste each line into the chat box.' },
+  { id: 'email', label: 'Email', verb: 'Write', hint: 'Log the time you spend writing and waiting.' },
+  { id: 'in_person', label: 'In a shop or branch', verb: 'Say', hint: 'Timed live, from the moment you join the queue.' }
 ];
 
-export function openingScript(callNumber: number): ScriptLine[] {
-  return OPENING_SCRIPT.map((line) => ({
-    ...line,
-    text: line.text.replace('{n}', String(callNumber))
-  }));
+export function channelVerb(channel: ConversationChannel): string {
+  return CHANNELS.find((c) => c.id === channel)?.verb ?? 'Say';
+}
+
+/**
+ * The opening lines.
+ *
+ * These state facts: that the conversation is being recorded, who you are
+ * speaking to, and what you will be asking for if it is not resolved. Naming
+ * the rate up front matters — it makes the later request something they were
+ * warned about rather than something invented afterwards, and the timestamp
+ * proves when they were told.
+ *
+ * What it is not is a contract. Reading terms at someone creates no obligation:
+ * they never sought them, nothing is given in return, and the person on the
+ * phone cannot commit their employer to paying anyone. So no line here says
+ * "by continuing you agree", and the app never writes that into a document.
+ */
+export function openingScript(
+  callNumber: number,
+  ratePerHour: string,
+  channel: ConversationChannel = 'phone'
+): ScriptLine[] {
+  const recording: ScriptLine =
+    channel === 'email'
+      ? {
+          text: 'I am keeping a record of this correspondence and the time it takes.',
+          why: 'Sets the frame in writing, which is the easiest kind of evidence to keep.'
+        }
+      : {
+          text: 'Before we start — I\'m recording this for my own records.',
+          why: 'Say it out loud. It is the honest thing to do, it is usually what they are doing to you, and an ombudsman will not look at a recording you hid.'
+        };
+
+  return [
+    recording,
+    {
+      text: channel === 'email'
+        ? 'Please give me a reference number for this complaint, and the name of the person handling it.'
+        : 'Can I take your name, and a reference number for this call?',
+      why: 'A named person and a reference are the two things that stop a company later saying it never happened.'
+    },
+    {
+      text: `I'm also timing this. This is contact number ${callNumber} about the same problem. ` +
+        `If it isn't resolved today, I'll be asking you to cover the time it has cost me, at ` +
+        `${ratePerHour} an hour.`,
+      why: `Name the figure now, while they can still avoid it. It makes the request something you ` +
+        `warned them about — but saying it does not sign them up to it, and the app will never ` +
+        `claim it did.`
+    }
+  ];
 }
 
 /* ------------------------------------------------------------------ */
@@ -97,6 +137,18 @@ export const CALL_PROMPTS: Prompt[] = [
     why: 'A clear no is deadlock. It is what lets you go to the ombudsman without waiting eight weeks.'
   },
   {
+    kind: 'position_stated',
+    label: 'Put my position on the record',
+    say: 'I want to be clear, for my own records: I don\'t think this is being resolved, and I consider this time wasted.',
+    why: 'Your own view, said at the time, timestamped. That is evidence of what you thought while it was happening — which is exactly what an ombudsman weighs. It works because it is your statement, not theirs.'
+  },
+  {
+    kind: 'compensation_requested',
+    label: 'Ask them to cover the time',
+    say: 'I\'d like you to compensate me for the time this has taken. As I said at the start, I\'m asking for {rate} an hour. Can you do that?',
+    why: 'Ask plainly. This is the single highest-value thing you can do on the call — a yes from a named person is worth more than any amount of inference, and a no is deadlock.'
+  },
+  {
     kind: 'cut_off',
     label: 'Cut off',
     why: 'Log it. A dropped call after a long hold is its own complaint.'
@@ -116,8 +168,21 @@ export const MARKER_LABELS: Record<MarkerKind, string> = {
   promise_made: 'Promised something',
   no_further_action: 'Said nothing more could be done',
   repeated_myself: 'Had to repeat myself',
-  note: 'Note'
+  note: 'Note',
+  rate_stated: 'Told them my rate',
+  position_stated: 'Said on the record that my time was being wasted',
+  compensation_requested: 'Asked them to cover the time',
+  compensation_agreed: 'They agreed to cover it',
+  compensation_refused: 'They refused to cover it',
+  compensation_referred: 'They referred it to someone else'
 };
+
+/** What they said when asked. Recorded, never inferred. */
+export const OUTCOME_OPTIONS: Array<{ id: CompensationOutcome; label: string; kind: MarkerKind }> = [
+  { id: 'agreed', label: 'They agreed', kind: 'compensation_agreed' },
+  { id: 'refused', label: 'They said no', kind: 'compensation_refused' },
+  { id: 'referred', label: 'They passed it on', kind: 'compensation_referred' }
+];
 
 /* ------------------------------------------------------------------ */
 /* After the call                                                      */
@@ -128,9 +193,14 @@ export function newCallId(): string {
   return `call-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-export function newCall(id: string, startedAt: string): CallRecord {
+export function newCall(
+  id: string,
+  startedAt: string,
+  channel: ConversationChannel = 'phone'
+): CallRecord {
   return {
     id,
+    channel,
     startedAt,
     endedAt: null,
     durationSeconds: 0,
@@ -138,10 +208,46 @@ export function newCall(id: string, startedAt: string): CallRecord {
     agentName: null,
     referenceGiven: null,
     noticeGiven: false,
+    rateStatedPence: null,
+    rateStatedAt: null,
+    compensationAsked: false,
+    compensationOutcome: null,
+    agreedAmountPence: null,
     deadlockStated: false,
     markers: [],
     transcript: []
   };
+}
+
+/**
+ * The one thing in the app that can turn a request into a commitment: a named
+ * person answering yes. Read off what the user recorded, never inferred from
+ * how a conversation went.
+ */
+export function agreementFrom(calls: readonly CallRecord[]): AgreedOnCall | null {
+  const agreed = [...calls]
+    .filter((c) => c.compensationOutcome === 'agreed')
+    .sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+    .pop();
+  if (!agreed) return null;
+  return {
+    by: agreed.agentName,
+    on: agreed.startedAt.slice(0, 10),
+    amount: agreed.agreedAmountPence === null ? null : agreed.agreedAmountPence / 100,
+    reference: agreed.referenceGiven
+  };
+}
+
+/** Where the user actually asked, and was turned down. */
+export function anyRefusal(calls: readonly CallRecord[]): boolean {
+  return calls.some((c) => c.compensationOutcome === 'refused');
+}
+
+/** The first call on which the rate was stated out loud. */
+export function rateStatedOn(calls: readonly CallRecord[]): CallRecord | null {
+  return [...calls]
+    .filter((c) => c.rateStatedPence !== null)
+    .sort((a, b) => a.startedAt.localeCompare(b.startedAt))[0] ?? null;
 }
 
 /**
@@ -168,6 +274,26 @@ export function holdSecondsFrom(markers: readonly Marker[], durationSeconds: num
 export function billableMinutes(call: CallRecord): number {
   if (call.durationSeconds <= 0) return 0;
   return Math.max(1, Math.ceil(call.durationSeconds / 60));
+}
+
+/**
+ * Whether a call is worth keeping at all.
+ *
+ * Not the same question as whether it is worth any money. A call that lasted
+ * forty seconds and ended with a named person agreeing to pay is the most
+ * valuable record in the case, and must not be thrown away for rounding to
+ * zero minutes.
+ */
+export function hasEvidence(call: CallRecord): boolean {
+  return (
+    billableMinutes(call) > 0 ||
+    call.compensationOutcome !== null ||
+    call.markers.length > 0 ||
+    call.transcript.length > 0 ||
+    call.agentName !== null ||
+    call.referenceGiven !== null ||
+    call.rateStatedPence !== null
+  );
 }
 
 export function totalCallMinutes(calls: readonly CallRecord[]): number {
@@ -213,6 +339,9 @@ export function describeCall(call: CallRecord, date: string): string {
   if (call.deadlockStated || countMarkers(call, 'no_further_action') > 0) {
     extras.push('told nothing further could be done');
   }
+  if (call.compensationOutcome === 'agreed') extras.push('agreed to cover the time');
+  if (call.compensationOutcome === 'refused') extras.push('refused to cover the time');
+  if (call.compensationOutcome === 'referred') extras.push('passed the request on');
 
   return bits.join(', ') + (extras.length ? ` — ${extras.join(', ')}` : '');
 }

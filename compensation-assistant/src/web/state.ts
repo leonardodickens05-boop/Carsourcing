@@ -6,7 +6,7 @@
  * added, since those carry third-party voices.
  */
 
-import type { CaseFacts, RulesPack } from '../types.js';
+import type { CaseFacts, ConversationChannel, RulesPack } from '../types.js';
 import { emptyCaseFacts } from '../facts.js';
 
 export type Step = 'company' | 'call' | 'time' | 'extras' | 'figure' | 'documents' | 'clock';
@@ -17,6 +17,8 @@ export type AppState = {
   senderName: string;
   senderEmail: string;
   accountNumber: string;
+  /** How the user is getting in touch this time. */
+  channel: ConversationChannel;
   /** Which of the regulated questions the user opted into answering. */
   regulatedIssues: { lossOfService: boolean; missedAppointment: boolean; delayedStart: boolean };
   letterSentDate: string | null;
@@ -42,6 +44,7 @@ export function freshState(): AppState {
     senderName: '',
     senderEmail: '',
     accountNumber: '',
+    channel: 'phone',
     regulatedIssues: { lossOfService: false, missedAppointment: false, delayedStart: false },
     letterSentDate: null,
     deadlockReceived: false,

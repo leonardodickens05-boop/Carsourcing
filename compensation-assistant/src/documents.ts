@@ -15,7 +15,10 @@ import { formatUk, todayIso } from './dates.js';
 import { formatGbp } from './money.js';
 import { findProvider } from './engine.js';
 import { allMinutes } from './claim.js';
-import { anyDeadlock, billableMinutes, countMarkers, describeCall, plural, renderTranscript } from './call.js';
+import {
+  anyDeadlock, anyRefusal, billableMinutes, countMarkers, describeCall, formatClock,
+  hasEvidence, plural, rateStatedOn, renderTranscript
+} from './call.js';
 
 export type DocumentInput = {
   facts: CaseFacts;
@@ -94,6 +97,34 @@ export function buildEmail(input: DocumentInput): Email {
     );
   }
 
+  // What they were told, and when. A fact about the call, not a claim about its effect.
+  const warned = rateStatedOn(facts.calls);
+  if (warned && warned.rateStatedPence !== null) {
+    const when = formatUk(warned.startedAt.slice(0, 10));
+    const at = warned.rateStatedAt === null ? '' : ` ${formatClock(warned.rateStatedAt)} into the call,`;
+    parts.push(
+      `I told you this at the time. On ${when},${at} I said that if it was not resolved I would ` +
+        `be asking you to cover my time at ${formatGbp(warned.rateStatedPence / 100)} an hour. ` +
+        `I am not suggesting that bound you to anything — I am pointing out that the request ` +
+        `below is not coming out of nowhere.`
+    );
+  }
+
+  if (claim.agreedOnCall) {
+    const a = claim.agreedOnCall;
+    parts.push(
+      `On ${formatUk(a.on)}${a.by ? `, ${a.by}` : ''} agreed that you would cover this` +
+        (a.amount !== null ? `, at ${formatGbp(a.amount)}` : '') +
+        `${a.reference ? ` (reference ${a.reference})` : ''}. That has not reached me, so I am ` +
+        `writing to have it honoured.`
+    );
+  } else if (anyRefusal(facts.calls)) {
+    parts.push(
+      `I asked on the call whether you would cover the time and was told no. I am putting the ` +
+        `request in writing so it is on your record, and so whoever looks at this next can see it.`
+    );
+  }
+
   if (anyDeadlock(facts.calls)) {
     parts.push(
       `On the last call I was told there was nothing further that could be done. I am treating ` +
@@ -129,9 +160,13 @@ export function buildEmail(input: DocumentInput): Email {
 
   if (claim.time.total > 0) {
     parts.push(
-      `I have attached an invoice setting out the whole thing, including ${formatGbp(claim.time.total)} ` +
-        `for my own time. I want to be straight with you about that last figure: I am asking for ` +
-        `it, not claiming you are obliged to pay it. It is what the time was worth to me.`
+      claim.agreedOnCall
+        ? `I have attached an invoice setting out the whole thing, with the ` +
+          `${formatGbp(claim.time.total)} for my time as agreed.`
+        : `I have attached an invoice setting out the whole thing, including ` +
+          `${formatGbp(claim.time.total)} for my own time. I want to be straight with you about ` +
+          `that last figure: I am asking for it, not claiming you are obliged to pay it. It is ` +
+          `what the time was worth to me.`
     );
   }
 
@@ -229,6 +264,22 @@ export function buildInvoice(input: DocumentInput): InvoiceDocument {
     });
   }
 
+  if (claim.agreedOnCall && claim.time.lines.length > 0) {
+    const a = claim.agreedOnCall;
+    sections.push({
+      title: 'Time spent resolving this — agreed on the call',
+      standing:
+        `Agreed${a.by ? ` by ${a.by}` : ''} on ${formatUk(a.on)}` +
+        `${a.reference ? `, reference ${a.reference}` : ''}. This is a commitment someone at the ` +
+        `company actually made when asked, not an inference drawn from the conversation.`,
+      lines: claim.time.lines.map((l) => {
+        const description = l.basis.split('.')[0] ?? l.basis;
+        return { description, detail: l.basis.trim() === description.trim() ? '' : l.basis, amount: l.amount };
+      }),
+      subtotal: claim.time.total
+    });
+  }
+
   const costs = requestSection(
     'Costs incurred',
     'Reimbursement requested. Money actually spent because of the problem; receipts available.',
@@ -236,15 +287,18 @@ export function buildInvoice(input: DocumentInput): InvoiceDocument {
   );
   if (costs) sections.push(costs);
 
-  const time = requestSection(
-    'Time spent resolving this',
-    'Requested, not owed. There is no rule entitling a customer to bill for their own time. ' +
-      'This is a statement of what the problem cost me, at a rate I have set myself.',
-    claim.time
-  );
+  const time = claim.agreedOnCall
+    ? null
+    : requestSection(
+        'Time spent resolving this',
+        'Requested, not owed. There is no rule entitling a customer to bill for their own time. ' +
+          'This is a statement of what the problem cost me, at a rate I have set myself.',
+        claim.time
+      );
   if (time) sections.push(time);
 
   const timedCalls = facts.calls.filter((c) => billableMinutes(c) > 0);
+  const warnedOn = rateStatedOn(facts.calls);
   const terms: string[] = [];
   if (timedCalls.length > 0) {
     const announced = timedCalls.filter((c) => c.noticeGiven).length;
@@ -262,7 +316,19 @@ export function buildInvoice(input: DocumentInput): InvoiceDocument {
         `have reached me as a bill credit without my asking.`
     );
   }
-  if (claim.time.total > 0) {
+  if (warnedOn && warnedOn.rateStatedPence !== null) {
+    terms.push(
+      `I stated this rate at the start of our conversation on ` +
+        `${formatUk(warnedOn.startedAt.slice(0, 10))}, before the time was spent. That is a note ` +
+        `of when you were told, not a claim that you accepted it.`
+    );
+  }
+  if (claim.agreedOnCall) {
+    terms.push(
+      `This was agreed${claim.agreedOnCall.by ? ` by ${claim.agreedOnCall.by}` : ''} on ` +
+        `${formatUk(claim.agreedOnCall.on)}. I am asking you to honour that.`
+    );
+  } else if (claim.time.total > 0) {
     terms.push(
       `The time figure is a request. I am not asserting a contractual right to it and you are ` +
         `not in breach of anything by declining it.`
@@ -334,7 +400,7 @@ export function renderInvoiceText(doc: InvoiceDocument): string {
  */
 export function buildCallLog(input: DocumentInput): string {
   const { facts } = input;
-  const calls = facts.calls.filter((c) => billableMinutes(c) > 0);
+  const calls = facts.calls.filter(hasEvidence);
   if (calls.length === 0) return '';
 
   const out: string[] = [`Call log — ${facts.brand.trim()}`, ''];
@@ -347,9 +413,22 @@ export function buildCallLog(input: DocumentInput): string {
     if (!call.noticeGiven) {
       out.push('  (I did not state at the start of this call that I was recording it.)');
     }
+    if (call.rateStatedPence !== null) {
+      out.push(
+        `  I stated my rate of ${formatGbp(call.rateStatedPence / 100)} an hour` +
+          (call.rateStatedAt === null ? '.' : ` at ${formatClock(call.rateStatedAt)}.`)
+      );
+    }
     for (const marker of [...call.markers].sort((a, b) => a.at - b.at)) {
       if (marker.kind === 'hold_started' || marker.kind === 'hold_ended') continue;
       out.push(`  ${marker.note}`);
+    }
+    if (call.compensationAsked) {
+      const answer = call.compensationOutcome === 'agreed'
+        ? `agreed${call.agreedAmountPence !== null ? ` to ${formatGbp(call.agreedAmountPence / 100)}` : ''}`
+        : call.compensationOutcome === 'refused' ? 'declined'
+        : call.compensationOutcome === 'referred' ? 'passed it on' : 'gave no answer';
+      out.push(`  I asked them to cover the time. They ${answer}.`);
     }
     const transcript = renderTranscript(call);
     if (transcript) {

@@ -37,75 +37,71 @@ await page.fill('#summary', 'Oven arrived broken; three replacement deliveries c
 await page.dispatchEvent('#summary', 'change');
 await page.click('[data-go="call"]');
 await page.waitForSelector('#startCall');
-await shot('1-before-the-call');
+console.log('start disabled before a rate is picked:', await page.locator('#startCall').isDisabled());
+console.log('channels:', await page.locator('input[name="channel"]').evaluateAll(els => els.map(e => e.value)));
 
-console.log('--- OPENING SCRIPT ---');
-for (const li of await page.locator('.script li').all()) {
-  console.log(' say :', (await li.locator('.script-say').textContent()).trim());
-  console.log(' why :', (await li.locator('.script-why').textContent()).trim().slice(0, 90));
-}
+// email adapts the script
+await page.check('input[name="channel"][value="email"]');
+console.log('email opener:', (await page.locator('.script-say').first().textContent()).trim());
+await page.check('input[name="channel"][value="phone"]');
 
-// --- the live call
+await page.check('input[name="rate"][value="2500"]');
+await page.waitForTimeout(100);
+console.log('--- OPENING SCRIPT (phone, £25) ---');
+for (const li of await page.locator('.script-say').allTextContents()) console.log('  ', li.trim());
+console.log('start button:', await page.locator('#startCall').textContent());
+await shot('1-before');
+
 await page.click('#startCall');
 await page.waitForSelector('#callClock');
-console.log('mic state (no microphone here):', (await page.locator('#micState').textContent()).slice(0, 60));
 await page.fill('#agentName', 'Dan');
 await page.fill('#callRef', 'CUR-77120');
 await page.check('#noticeGiven');
+await page.check('#rateStated');
+await page.waitForTimeout(100);
 console.log('prompts:', await page.locator('.prompt strong').allTextContents());
 
 await page.click('[data-prompt="hold_started"]');
-console.log('after hold tap, button reads:', await page.locator('[data-prompt="hold_started"] strong').textContent());
-await page.waitForTimeout(2200);
+await page.waitForTimeout(1200);
 await page.click('[data-prompt="hold_started"]');
-await page.click('[data-prompt="transferred"]');
-await page.click('[data-prompt="repeated_myself"]');
-await page.fill('#noteText', 'Told me the replacement was never booked in the first place.');
-await page.press('#noteText', 'Enter');
-await page.click('[data-prompt="no_further_action"]');
-await shot('2-live-call');
-console.log('clock:', await page.locator('#callClock').textContent());
-console.log('transcript lines:', await page.locator('.tline').count());
+await page.click('[data-prompt="position_stated"]');
+await page.click('[data-prompt="compensation_requested"]');
+await page.waitForSelector('.ask-answer');
+console.log('ask/answer shown:', (await page.locator('.ask-answer h3').textContent()));
+await page.check('input[name="outcome"][value="agreed"]');
+await page.waitForSelector('#agreedAmount');
+await page.fill('#agreedAmount', '50.00');
+await page.dispatchEvent('#agreedAmount', 'change');
+await page.waitForTimeout(100);
+console.log('after agreeing:', (await page.locator('.hint.good').textContent()).trim());
+await shot('2-live-agreed');
 
 await page.click('#endCall');
 await page.waitForSelector('#startCall');
-console.log('call recorded:', (await page.locator('.call-row').first().textContent()).replace(/\s+/g, ' ').trim());
-await shot('3-call-recorded');
+console.log('recorded:', (await page.locator('.call-row').first().textContent()).replace(/\s+/g,' ').trim());
 
-await page.click('[data-go="time"]');
-await page.waitForSelector('#addEvent');
-console.log('time step lede:', (await page.locator('.lede').textContent()).replace(/\s+/g,' ').trim().slice(0, 80));
-await page.click('[data-go="extras"]');
-await page.waitForSelector('#addCost');
-await page.click('[data-go="figure"]');
-await page.waitForSelector('input[name="rate"]');
-await page.check('input[name="rate"][value="2500"]');
-await page.waitForSelector('.total-figure');
+await page.click('[data-go="time"]'); await page.waitForSelector('#addEvent');
+await page.click('[data-go="extras"]'); await page.waitForSelector('#addCost');
+await page.click('[data-go="figure"]'); await page.waitForSelector('.total-figure');
 console.log('total:', await page.locator('.total-figure').textContent());
-console.log('time basis:', (await page.locator('.part.requested .line-basis').textContent()).trim());
-await shot('4-figure');
+console.log('time part standing:', (await page.locator('.part .standing').last().textContent()).trim().slice(0, 120));
+await shot('3-figure');
 
-await page.click('[data-go="documents"]');
-await page.waitForSelector('#emailBody');
+await page.click('[data-go="documents"]'); await page.waitForSelector('#emailBody');
 await page.fill('#senderName', 'A. Customer'); await page.dispatchEvent('#senderName', 'change');
 await page.waitForTimeout(150);
-console.log('tabs:', await page.locator('.tab').allTextContents());
 console.log('--- EMAIL ---');
 console.log(await page.locator('#emailBody').textContent());
-await shot('5-email');
-await page.click('[data-tab="calllog"]');
-await page.waitForSelector('#callLogText');
+await page.click('[data-tab="invoice"]'); await page.waitForSelector('.invoice');
+console.log('--- INVOICE SECTIONS ---');
+for (const sec of await page.locator('.inv-section').all()) {
+  console.log(' ', await sec.locator('h4').textContent(), '=', await sec.locator('.inv-section-head span').textContent());
+  console.log('    ', (await sec.locator('.inv-standing').textContent()).trim().slice(0, 120));
+}
+await shot('4-invoice');
+await page.click('[data-tab="calllog"]'); await page.waitForSelector('#callLogText');
 console.log('--- CALL LOG ---');
 console.log(await page.locator('#callLogText').textContent());
-await shot('6-calllog');
-
-await page.click('[data-go="clock"]');
-await page.waitForSelector('#letterSentDate');
-await page.fill('#letterSentDate', '2026-06-01');
-await page.click('#startClock');
-await page.waitForSelector('.timeline');
-console.log('deadlock auto-ticked from the call:', await page.locator('#deadlock').isChecked());
-await shot('7-clock');
 
 console.log('\nPAGE ERRORS:', errors.filter(e => !/ERR_CONNECTION_RESET|404/.test(e)));
 await browser.close();

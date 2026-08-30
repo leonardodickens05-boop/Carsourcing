@@ -294,25 +294,34 @@
   }
 
   // src/call.ts
-  var OPENING_SCRIPT = [
-    {
-      text: "Before we start \u2014 I'm recording this call for my own records.",
-      why: "Say it out loud. It is the honest thing to do, it is usually what they are doing to you, and an ombudsman will not look at a recording you hid."
-    },
-    {
-      text: "Can I take your name, and a reference number for this call?",
-      why: "A named agent and a reference are the two things that stop a company later saying the call never happened."
-    },
-    {
-      text: "I'm also timing this. This is call number {n} about the same problem, and if it isn't fixed today I'll be asking you to cover the time it has cost me.",
-      why: "Puts them on notice while there is still time to fix it. It is a statement of what you intend to do, not a term you are imposing on them \u2014 nobody can be signed up to a rate by being told one."
-    }
+  var CHANNELS = [
+    { id: "phone", label: "Phone call", verb: "Say", hint: "Timed live, with the transcript running." },
+    { id: "chat", label: "Live chat", verb: "Paste", hint: "Timed live. Paste each line into the chat box." },
+    { id: "email", label: "Email", verb: "Write", hint: "Log the time you spend writing and waiting." },
+    { id: "in_person", label: "In a shop or branch", verb: "Say", hint: "Timed live, from the moment you join the queue." }
   ];
-  function openingScript(callNumber) {
-    return OPENING_SCRIPT.map((line) => ({
-      ...line,
-      text: line.text.replace("{n}", String(callNumber))
-    }));
+  function channelVerb(channel) {
+    return CHANNELS.find((c) => c.id === channel)?.verb ?? "Say";
+  }
+  function openingScript(callNumber, ratePerHour, channel = "phone") {
+    const recording = channel === "email" ? {
+      text: "I am keeping a record of this correspondence and the time it takes.",
+      why: "Sets the frame in writing, which is the easiest kind of evidence to keep."
+    } : {
+      text: "Before we start \u2014 I'm recording this for my own records.",
+      why: "Say it out loud. It is the honest thing to do, it is usually what they are doing to you, and an ombudsman will not look at a recording you hid."
+    };
+    return [
+      recording,
+      {
+        text: channel === "email" ? "Please give me a reference number for this complaint, and the name of the person handling it." : "Can I take your name, and a reference number for this call?",
+        why: "A named person and a reference are the two things that stop a company later saying it never happened."
+      },
+      {
+        text: `I'm also timing this. This is contact number ${callNumber} about the same problem. If it isn't resolved today, I'll be asking you to cover the time it has cost me, at ${ratePerHour} an hour.`,
+        why: `Name the figure now, while they can still avoid it. It makes the request something you warned them about \u2014 but saying it does not sign them up to it, and the app will never claim it did.`
+      }
+    ];
   }
   var CALL_PROMPTS = [
     {
@@ -344,6 +353,18 @@
       why: "A clear no is deadlock. It is what lets you go to the ombudsman without waiting eight weeks."
     },
     {
+      kind: "position_stated",
+      label: "Put my position on the record",
+      say: "I want to be clear, for my own records: I don't think this is being resolved, and I consider this time wasted.",
+      why: "Your own view, said at the time, timestamped. That is evidence of what you thought while it was happening \u2014 which is exactly what an ombudsman weighs. It works because it is your statement, not theirs."
+    },
+    {
+      kind: "compensation_requested",
+      label: "Ask them to cover the time",
+      say: "I'd like you to compensate me for the time this has taken. As I said at the start, I'm asking for {rate} an hour. Can you do that?",
+      why: "Ask plainly. This is the single highest-value thing you can do on the call \u2014 a yes from a named person is worth more than any amount of inference, and a no is deadlock."
+    },
+    {
       kind: "cut_off",
       label: "Cut off",
       why: "Log it. A dropped call after a long hold is its own complaint."
@@ -362,14 +383,26 @@
     promise_made: "Promised something",
     no_further_action: "Said nothing more could be done",
     repeated_myself: "Had to repeat myself",
-    note: "Note"
+    note: "Note",
+    rate_stated: "Told them my rate",
+    position_stated: "Said on the record that my time was being wasted",
+    compensation_requested: "Asked them to cover the time",
+    compensation_agreed: "They agreed to cover it",
+    compensation_refused: "They refused to cover it",
+    compensation_referred: "They referred it to someone else"
   };
+  var OUTCOME_OPTIONS = [
+    { id: "agreed", label: "They agreed", kind: "compensation_agreed" },
+    { id: "refused", label: "They said no", kind: "compensation_refused" },
+    { id: "referred", label: "They passed it on", kind: "compensation_referred" }
+  ];
   function newCallId() {
     return `call-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   }
-  function newCall(id, startedAt) {
+  function newCall(id, startedAt, channel = "phone") {
     return {
       id,
+      channel,
       startedAt,
       endedAt: null,
       durationSeconds: 0,
@@ -377,10 +410,31 @@
       agentName: null,
       referenceGiven: null,
       noticeGiven: false,
+      rateStatedPence: null,
+      rateStatedAt: null,
+      compensationAsked: false,
+      compensationOutcome: null,
+      agreedAmountPence: null,
       deadlockStated: false,
       markers: [],
       transcript: []
     };
+  }
+  function agreementFrom(calls) {
+    const agreed = [...calls].filter((c) => c.compensationOutcome === "agreed").sort((a, b) => a.startedAt.localeCompare(b.startedAt)).pop();
+    if (!agreed) return null;
+    return {
+      by: agreed.agentName,
+      on: agreed.startedAt.slice(0, 10),
+      amount: agreed.agreedAmountPence === null ? null : agreed.agreedAmountPence / 100,
+      reference: agreed.referenceGiven
+    };
+  }
+  function anyRefusal(calls) {
+    return calls.some((c) => c.compensationOutcome === "refused");
+  }
+  function rateStatedOn(calls) {
+    return [...calls].filter((c) => c.rateStatedPence !== null).sort((a, b) => a.startedAt.localeCompare(b.startedAt))[0] ?? null;
   }
   function holdSecondsFrom(markers, durationSeconds) {
     let total = 0;
@@ -398,6 +452,9 @@
   function billableMinutes(call) {
     if (call.durationSeconds <= 0) return 0;
     return Math.max(1, Math.ceil(call.durationSeconds / 60));
+  }
+  function hasEvidence(call) {
+    return billableMinutes(call) > 0 || call.compensationOutcome !== null || call.markers.length > 0 || call.transcript.length > 0 || call.agentName !== null || call.referenceGiven !== null || call.rateStatedPence !== null;
   }
   function totalCallMinutes(calls) {
     return calls.reduce((sum, c) => sum + billableMinutes(c), 0);
@@ -432,6 +489,9 @@
     if (call.deadlockStated || countMarkers(call, "no_further_action") > 0) {
       extras.push("told nothing further could be done");
     }
+    if (call.compensationOutcome === "agreed") extras.push("agreed to cover the time");
+    if (call.compensationOutcome === "refused") extras.push("refused to cover the time");
+    if (call.compensationOutcome === "referred") extras.push("passed the request on");
     return bits.join(", ") + (extras.length ? ` \u2014 ${extras.join(", ")}` : "");
   }
   function renderTranscript(call) {
@@ -465,6 +525,7 @@
   function emptyRequest(standing, note) {
     return { total: 0, lines: [], standing, note };
   }
+  var AGREED_NOTE = "Someone at the company agreed to cover this. That is a promise they actually made, not one inferred from how the conversation went \u2014 which is why it is the strongest line in the whole claim. Quote the name, the date and the reference.";
   var TIME_CLAIM_NOTE = "This part is what you are asking for, not what you are owed. No rule entitles anyone to bill a company for their own time, and a company can decline it without breaking any obligation. It carries weight as a statement of what the problem cost you, which is what an ombudsman looks at \u2014 not as a debt.";
   var COSTS_NOTE = "Money you actually spent because of the problem. This is the part most likely to be paid, and the part most likely to be asked for evidence of \u2014 keep the receipts.";
   function calculateTimeRequest(facts) {
@@ -521,13 +582,32 @@
   }
   function buildClaim(facts, pack, options = {}) {
     const entitlement = calculateEntitlement(facts, pack, options);
-    const time = calculateTimeRequest(facts);
     const costs = calculateCosts(facts);
+    const agreedOnCall = agreementFrom(facts.calls);
+    let time = calculateTimeRequest(facts);
+    if (agreedOnCall) {
+      if (agreedOnCall.amount !== null && agreedOnCall.amount > 0) {
+        const worked = time.lines.map((l) => l.basis).join(" ");
+        const detail = worked ? ` For reference, the time itself: ${worked}` : "";
+        time = {
+          total: agreedOnCall.amount,
+          lines: [{
+            rule: "time_agreed_on_call",
+            basis: `Compensation for time, agreed${agreedOnCall.by ? ` by ${agreedOnCall.by}` : ""} on ${formatUk(agreedOnCall.on)}${agreedOnCall.reference ? `, reference ${agreedOnCall.reference}` : ""}.${detail}`,
+            amount: agreedOnCall.amount
+          }],
+          standing: "agreed_on_call",
+          note: AGREED_NOTE
+        };
+      } else if (time.lines.length > 0) {
+        time = { ...time, standing: "agreed_on_call", note: AGREED_NOTE };
+      }
+    }
     const entitlementTotal = entitlement.eligible ? entitlement.total : 0;
     const grandTotal = poundsFromPence(
       Math.round(entitlementTotal * 100) + Math.round(time.total * 100) + Math.round(costs.total * 100)
     );
-    return { entitlement, time, costs, grandTotal };
+    return { entitlement, time, costs, agreedOnCall, grandTotal };
   }
 
   // src/brand.ts
@@ -596,6 +676,24 @@ ${rows.map((r) => r.text).join("\n")}`);
         `Those durations were timed as the calls happened, not estimated afterwards, and I have a log of each one.` + (announced > 0 ? ` I told your ${one ? "colleague" : "colleagues"} at the start that I was recording.` : "")
       );
     }
+    const warned = rateStatedOn(facts.calls);
+    if (warned && warned.rateStatedPence !== null) {
+      const when = formatUk(warned.startedAt.slice(0, 10));
+      const at = warned.rateStatedAt === null ? "" : ` ${formatClock(warned.rateStatedAt)} into the call,`;
+      parts.push(
+        `I told you this at the time. On ${when},${at} I said that if it was not resolved I would be asking you to cover my time at ${formatGbp(warned.rateStatedPence / 100)} an hour. I am not suggesting that bound you to anything \u2014 I am pointing out that the request below is not coming out of nowhere.`
+      );
+    }
+    if (claim.agreedOnCall) {
+      const a = claim.agreedOnCall;
+      parts.push(
+        `On ${formatUk(a.on)}${a.by ? `, ${a.by}` : ""} agreed that you would cover this` + (a.amount !== null ? `, at ${formatGbp(a.amount)}` : "") + `${a.reference ? ` (reference ${a.reference})` : ""}. That has not reached me, so I am writing to have it honoured.`
+      );
+    } else if (anyRefusal(facts.calls)) {
+      parts.push(
+        `I asked on the call whether you would cover the time and was told no. I am putting the request in writing so it is on your record, and so whoever looks at this next can see it.`
+      );
+    }
     if (anyDeadlock(facts.calls)) {
       parts.push(
         `On the last call I was told there was nothing further that could be done. I am treating that as your final position, which means I do not have to wait ${weeks} weeks before taking it to the ombudsman \u2014 but I would rather settle it with you.`
@@ -621,7 +719,7 @@ ${breakdown}`
     }
     if (claim.time.total > 0) {
       parts.push(
-        `I have attached an invoice setting out the whole thing, including ${formatGbp(claim.time.total)} for my own time. I want to be straight with you about that last figure: I am asking for it, not claiming you are obliged to pay it. It is what the time was worth to me.`
+        claim.agreedOnCall ? `I have attached an invoice setting out the whole thing, with the ${formatGbp(claim.time.total)} for my time as agreed.` : `I have attached an invoice setting out the whole thing, including ${formatGbp(claim.time.total)} for my own time. I want to be straight with you about that last figure: I am asking for it, not claiming you are obliged to pay it. It is what the time was worth to me.`
       );
     }
     parts.push(
@@ -676,19 +774,32 @@ ${senderName}`);
         subtotal: claim.entitlement.total
       });
     }
+    if (claim.agreedOnCall && claim.time.lines.length > 0) {
+      const a = claim.agreedOnCall;
+      sections.push({
+        title: "Time spent resolving this \u2014 agreed on the call",
+        standing: `Agreed${a.by ? ` by ${a.by}` : ""} on ${formatUk(a.on)}${a.reference ? `, reference ${a.reference}` : ""}. This is a commitment someone at the company actually made when asked, not an inference drawn from the conversation.`,
+        lines: claim.time.lines.map((l) => {
+          const description = l.basis.split(".")[0] ?? l.basis;
+          return { description, detail: l.basis.trim() === description.trim() ? "" : l.basis, amount: l.amount };
+        }),
+        subtotal: claim.time.total
+      });
+    }
     const costs = requestSection(
       "Costs incurred",
       "Reimbursement requested. Money actually spent because of the problem; receipts available.",
       claim.costs
     );
     if (costs) sections.push(costs);
-    const time = requestSection(
+    const time = claim.agreedOnCall ? null : requestSection(
       "Time spent resolving this",
       "Requested, not owed. There is no rule entitling a customer to bill for their own time. This is a statement of what the problem cost me, at a rate I have set myself.",
       claim.time
     );
     if (time) sections.push(time);
     const timedCalls = facts.calls.filter((c) => billableMinutes(c) > 0);
+    const warnedOn = rateStatedOn(facts.calls);
     const terms = [];
     if (timedCalls.length > 0) {
       const announced = timedCalls.filter((c) => c.noticeGiven).length;
@@ -701,7 +812,16 @@ ${senderName}`);
         `The scheme compensation above is an existing obligation, not a new claim \u2014 it should have reached me as a bill credit without my asking.`
       );
     }
-    if (claim.time.total > 0) {
+    if (warnedOn && warnedOn.rateStatedPence !== null) {
+      terms.push(
+        `I stated this rate at the start of our conversation on ${formatUk(warnedOn.startedAt.slice(0, 10))}, before the time was spent. That is a note of when you were told, not a claim that you accepted it.`
+      );
+    }
+    if (claim.agreedOnCall) {
+      terms.push(
+        `This was agreed${claim.agreedOnCall.by ? ` by ${claim.agreedOnCall.by}` : ""} on ${formatUk(claim.agreedOnCall.on)}. I am asking you to honour that.`
+      );
+    } else if (claim.time.total > 0) {
       terms.push(
         `The time figure is a request. I am not asserting a contractual right to it and you are not in breach of anything by declining it.`
       );
@@ -755,7 +875,7 @@ ${senderName}`);
   }
   function buildCallLog(input) {
     const { facts } = input;
-    const calls = facts.calls.filter((c) => billableMinutes(c) > 0);
+    const calls = facts.calls.filter(hasEvidence);
     if (calls.length === 0) return "";
     const out = [`Call log \u2014 ${facts.brand.trim()}`, ""];
     for (const [index, call] of [...calls].sort((a, b) => a.startedAt.localeCompare(b.startedAt)).entries()) {
@@ -764,9 +884,18 @@ ${senderName}`);
       if (!call.noticeGiven) {
         out.push("  (I did not state at the start of this call that I was recording it.)");
       }
+      if (call.rateStatedPence !== null) {
+        out.push(
+          `  I stated my rate of ${formatGbp(call.rateStatedPence / 100)} an hour` + (call.rateStatedAt === null ? "." : ` at ${formatClock(call.rateStatedAt)}.`)
+        );
+      }
       for (const marker of [...call.markers].sort((a, b) => a.at - b.at)) {
         if (marker.kind === "hold_started" || marker.kind === "hold_ended") continue;
         out.push(`  ${marker.note}`);
+      }
+      if (call.compensationAsked) {
+        const answer = call.compensationOutcome === "agreed" ? `agreed${call.agreedAmountPence !== null ? ` to ${formatGbp(call.agreedAmountPence / 100)}` : ""}` : call.compensationOutcome === "refused" ? "declined" : call.compensationOutcome === "referred" ? "passed it on" : "gave no answer";
+        out.push(`  I asked them to cover the time. They ${answer}.`);
       }
       const transcript = renderTranscript(call);
       if (transcript) {
@@ -1029,6 +1158,7 @@ ${senderName}`);
       senderName: "",
       senderEmail: "",
       accountNumber: "",
+      channel: "phone",
       regulatedIssues: { lossOfService: false, missedAppointment: false, delayedStart: false },
       letterSentDate: null,
       deadlockReceived: false,
@@ -1184,7 +1314,7 @@ ${senderName}`);
   </section>`;
   }
   function pastCalls() {
-    const calls = state.facts.calls.filter((c) => billableMinutes(c) > 0);
+    const calls = state.facts.calls.filter(hasEvidence);
     if (calls.length === 0) return "";
     return `<div class="block"><h3>Calls so far</h3>
     <div class="calls">${[...calls].sort((a, b) => a.startedAt.localeCompare(b.startedAt)).map((c) => `<div class="call-row">
@@ -1195,25 +1325,50 @@ ${senderName}`);
   }
   function stepCallIdle() {
     const brand = state.facts.brand.trim() || "them";
-    const script = openingScript(state.facts.calls.length + 1);
+    const channel = state.channel;
+    const rate = state.facts.hourlyRatePence;
+    const rateLabel = rate ? formatGbp(rate / 100) : "\xA3[your rate]";
+    const script = openingScript(state.facts.calls.length + 1, rateLabel, channel);
+    const verb = channelVerb(channel);
+    const presets = RATE_PRESETS.map((p) => `<label class="choice ${rate === p.pence ? "on" : ""}">
+    <input type="radio" name="rate" value="${p.pence}" ${rate === p.pence ? "checked" : ""}>
+    <span>${esc(p.label)}/hr</span></label>`).join("");
     return `<section class="card">
-    <h2>Before you dial</h2>
-    <p class="lede">Read these three lines when they pick up. They take fifteen seconds and they
-    are what makes everything afterwards stand up.</p>
+    <h2>Before you get in touch</h2>
+    <p class="lede">Decide your rate, then ${verb.toLowerCase()} these three lines at the start.
+    They take fifteen seconds and they are what makes everything afterwards stand up.</p>
+
+    <fieldset class="field">
+      <legend>How are you contacting ${esc(brand)}?</legend>
+      <div class="choices">${CHANNELS.map((c) => `<label class="choice ${channel === c.id ? "on" : ""}">
+        <input type="radio" name="channel" value="${c.id}" ${channel === c.id ? "checked" : ""}>
+        <span>${esc(c.label)}</span></label>`).join("")}</div>
+      <small>${esc(CHANNELS.find((c) => c.id === channel)?.hint ?? "")}</small>
+    </fieldset>
+
+    <fieldset class="field">
+      <legend>What is your time worth?</legend>
+      <div class="choices">${presets}
+        <label class="choice custom ${rate && !RATE_PRESETS.some((p) => p.pence === rate) ? "on" : ""}">
+          <span>\xA3</span><input type="number" min="0" max="1000" step="1" id="customRate"
+            value="${rate && !RATE_PRESETS.some((p) => p.pence === rate) ? rate / 100 : ""}" placeholder="other"></label>
+      </div>
+      <small>Name it before you start, so you can say it out loud while they can still avoid it.</small>
+    </fieldset>
 
     <ol class="script">${script.map((line) => `<li>
-      <p class="script-say">\u201C${esc(line.text)}\u201D</p>
+      <p class="script-say">${verb === "Write" ? "" : "\u201C"}${esc(line.text)}${verb === "Write" ? "" : "\u201D"}</p>
       <p class="script-why">${esc(line.why)}</p>
     </li>`).join("")}</ol>
 
     <div class="notice quiet">
       <strong>On what that third line is, and is not.</strong>
-      <p>It puts ${esc(brand)} on notice that the clock is running while they can still do
-      something about it. It does not sign them up to anything \u2014 you cannot create a debt by
-      reading terms at someone who never asked for them, and the person on the phone has no
-      authority to commit their employer to paying you. What it does is make the eventual
-      request look like something you warned them about, rather than something invented
-      afterwards.</p>
+      <p>It puts ${esc(brand)} on notice, with a timestamp, that the clock is running while they
+      can still do something about it \u2014 and the invoice quotes it back. It does not sign them up
+      to anything: you cannot create a debt by reading terms at someone who never asked for them,
+      and the person on the other end has no authority to commit their employer to paying you.
+      The way to turn this into something they are committed to is on the next screen \u2014 ask them
+      for it, and record what they say.</p>
     </div>
 
     <div class="notice quiet">
@@ -1223,23 +1378,29 @@ ${senderName}`);
       only keeps a text transcript on this device, and <em>Erase everything</em> wipes it.</p>
     </div>
 
-    <button class="btn primary big" id="startCall">Start the call</button>
+    <button class="btn primary big" id="startCall" ${rate ? "" : "disabled"}>
+      ${rate ? `Start \u2014 ${esc(channel === "email" ? "writing" : "the conversation")}` : "Choose your rate first"}
+    </button>
     ${pastCalls()}
     ${nav("company", { step: "time", label: "Skip \u2014 log time by hand" })}
   </section>`;
   }
-  function promptButton(p, onHold) {
+  function promptButton(p, onHold, rateLabel) {
     const isHold = p.kind === "hold_started";
     const label = isHold && onHold ? "Back from hold" : p.label;
-    return `<button class="prompt ${isHold && onHold ? "active" : ""}" data-prompt="${p.kind}">
-    <strong>${esc(label)}</strong>
-    ${p.say ? `<span class="prompt-say">\u201C${esc(p.say)}\u201D</span>` : ""}
+    const done = live?.record.markers.some((m) => m.kind === p.kind) ?? false;
+    const say = p.say?.replace("{rate}", rateLabel);
+    return `<button class="prompt ${isHold && onHold ? "active" : ""} ${done && !isHold ? "done" : ""}"
+      data-prompt="${p.kind}">
+    <strong>${esc(label)}${done && !isHold ? " \u2713" : ""}</strong>
+    ${say ? `<span class="prompt-say">\u201C${esc(say)}\u201D</span>` : ""}
     <span class="prompt-why">${esc(p.why)}</span>
   </button>`;
   }
   function stepCallLive() {
     const call = live.record;
     const onHold = live.onHoldSince !== null;
+    const rateLabel = state.facts.hourlyRatePence ? formatGbp(state.facts.hourlyRatePence / 100) : "\xA30.00";
     return `<section class="card live">
     <div class="call-head">
       <div class="clock ${onHold ? "hold" : ""}">
@@ -1256,11 +1417,30 @@ ${senderName}`);
         <input type="text" id="callRef" value="${esc(call.referenceGiven ?? "")}" placeholder="They will have one"></label>
     </div>
 
-    <label class="check"><input type="checkbox" id="noticeGiven" ${call.noticeGiven ? "checked" : ""}>
-      <span>I told them I am recording</span></label>
+    <div class="checks">
+      <label class="check"><input type="checkbox" id="noticeGiven" ${call.noticeGiven ? "checked" : ""}>
+        <span>I told them I am recording</span></label>
+      <label class="check"><input type="checkbox" id="rateStated" ${call.rateStatedPence !== null ? "checked" : ""}>
+        <span>I said my rate is ${esc(rateLabel)} an hour</span></label>
+    </div>
+
+    ${call.compensationAsked ? `<div class="ask-answer">
+      <h3>You asked them to cover the time. What did they say?</h3>
+      <div class="choices">${OUTCOME_OPTIONS.map((o) => `<label class="choice ${call.compensationOutcome === o.id ? "on" : ""}">
+        <input type="radio" name="outcome" value="${o.id}" ${call.compensationOutcome === o.id ? "checked" : ""}>
+        <span>${esc(o.label)}</span></label>`).join("")}</div>
+      ${call.compensationOutcome === "agreed" ? `<label class="field">
+        <span>How much did they agree to? Leave blank if they did not say a figure.</span>
+        <div class="money-input"><span>\xA3</span>
+          <input type="number" min="0" step="0.01" id="agreedAmount"
+            value="${call.agreedAmountPence !== null ? (call.agreedAmountPence / 100).toFixed(2) : ""}" placeholder="0.00"></div>
+        <small>Get their name and a reference before you hang up \u2014 that is what makes this stick.</small>
+      </label>` : ""}
+      ${call.compensationOutcome === "agreed" ? '<p class="hint good">That is the strongest thing in your whole claim. The invoice will lead with it.</p>' : call.compensationOutcome === "refused" ? '<p class="hint">Fine. Ask the deadlock question next \u2014 a clear no on both counts is what gets you to the ombudsman.</p>' : ""}
+    </div>` : ""}
 
     <h3>As it happens</h3>
-    <div class="prompts">${CALL_PROMPTS.filter((p) => p.kind !== "note").map((p) => promptButton(p, onHold)).join("")}</div>
+    <div class="prompts">${CALL_PROMPTS.filter((p) => p.kind !== "note").map((p) => promptButton(p, onHold, rateLabel)).join("")}</div>
 
     <h3>Transcript</h3>
     <p class="hint" id="micState">${esc(MIC_COPY[micState])}</p>
@@ -1752,7 +1932,7 @@ Time spent: ${formatGbp(claim.time.total)} requested at my own hourly rate. I am
   function beginCall() {
     const now = /* @__PURE__ */ new Date();
     live = {
-      record: newCall(newCallId(), now.toISOString()),
+      record: newCall(newCallId(), now.toISOString(), state.channel),
       startedMs: now.getTime(),
       onHoldSince: null,
       timer: null,
@@ -1786,6 +1966,7 @@ Time spent: ${formatGbp(claim.time.total)} requested at my own hourly rate. I am
     const label = MARKER_LABELS[kind];
     live.record.markers.push({ at, kind, note: note ?? `[${formatClock(at)}] ${label}` });
     if (kind === "no_further_action") live.record.deadlockStated = true;
+    if (kind === "compensation_requested") live.record.compensationAsked = true;
     render();
   }
   function endCall() {
@@ -1798,7 +1979,7 @@ Time spent: ${formatGbp(claim.time.total)} requested at my own hourly rate. I am
     record.endedAt = (/* @__PURE__ */ new Date()).toISOString();
     record.holdSeconds = holdSecondsFrom(record.markers, seconds);
     live = null;
-    if (billableMinutes(record) > 0) {
+    if (hasEvidence(record)) {
       update((s) => {
         s.facts.calls.push(record);
         if (record.deadlockStated) s.deadlockReceived = true;
@@ -1896,6 +2077,29 @@ Time spent: ${formatGbp(claim.time.total)} requested at my own hourly rate. I am
     on("#noticeGiven", "change", (el) => {
       if (live) live.record.noticeGiven = el.checked;
     });
+    on("#rateStated", "change", (el) => {
+      if (!live) return;
+      live.record.rateStatedPence = el.checked ? state.facts.hourlyRatePence : null;
+      live.record.rateStatedAt = el.checked ? elapsed() : null;
+      if (el.checked) markCall("rate_stated");
+    });
+    on('input[name="outcome"]', "change", (el) => {
+      if (!live) return;
+      const outcome = el.value;
+      live.record.compensationOutcome = outcome;
+      if (outcome !== "agreed") live.record.agreedAmountPence = null;
+      const option = OUTCOME_OPTIONS.find((o) => o.id === outcome);
+      if (option) markCall(option.kind);
+      else render();
+    });
+    on("#agreedAmount", "change", (el) => {
+      if (!live) return;
+      const pounds = Number(el.value);
+      live.record.agreedAmountPence = pounds > 0 ? Math.round(pounds * 100) : null;
+    });
+    on('input[name="channel"]', "change", (el) => update((s) => {
+      s.channel = el.value;
+    }));
     const addNote = () => {
       const input = document.getElementById("noteText");
       if (!input || !input.value.trim()) return;

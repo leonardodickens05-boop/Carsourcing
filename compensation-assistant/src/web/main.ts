@@ -7,12 +7,16 @@
  * what a published rule makes payable, versus what the user is asking for.
  */
 
-import type { CallRecord, CaseFacts, Claim, MarkerKind, RulesPack, TimeEvent } from '../types.js';
+import type {
+  CallRecord, CaseFacts, Claim, CompensationOutcome, ConversationChannel,
+  MarkerKind, RulesPack, TimeEvent
+} from '../types.js';
 import { buildCalculationRecord, findProvider } from '../engine.js';
 import { buildClaim, CHANNEL_LABELS, allMinutes, totalMinutes } from '../claim.js';
 import {
-  openingScript, CALL_PROMPTS, MARKER_LABELS, newCall, newCallId, holdSecondsFrom,
-  billableMinutes, formatClock, describeCall, plural, type Prompt
+  openingScript, CALL_PROMPTS, CHANNELS, MARKER_LABELS, OUTCOME_OPTIONS, newCall, newCallId,
+  holdSecondsFrom, billableMinutes, hasEvidence, formatClock, describeCall, plural,
+  channelVerb, type Prompt
 } from '../call.js';
 import { matchBrand } from '../brand.js';
 import { buildEmail, buildInvoice, buildCallLog, renderInvoiceText, type InvoiceDocument } from '../documents.js';
@@ -197,7 +201,7 @@ function stepCompany(pack: RulesPack): string {
 /* ------------------------------------------------------------------ */
 
 function pastCalls(): string {
-  const calls = state.facts.calls.filter((c) => billableMinutes(c) > 0);
+  const calls = state.facts.calls.filter(hasEvidence);
   if (calls.length === 0) return '';
   return `<div class="block"><h3>Calls so far</h3>
     <div class="calls">${[...calls].sort((a, b) => a.startedAt.localeCompare(b.startedAt))
@@ -210,26 +214,52 @@ function pastCalls(): string {
 
 function stepCallIdle(): string {
   const brand = state.facts.brand.trim() || 'them';
-  const script = openingScript(state.facts.calls.length + 1);
+  const channel = state.channel;
+  const rate = state.facts.hourlyRatePence;
+  const rateLabel = rate ? formatGbp(rate / 100) : '£[your rate]';
+  const script = openingScript(state.facts.calls.length + 1, rateLabel, channel);
+  const verb = channelVerb(channel);
+
+  const presets = RATE_PRESETS.map((p) => `<label class="choice ${rate === p.pence ? 'on' : ''}">
+    <input type="radio" name="rate" value="${p.pence}" ${rate === p.pence ? 'checked' : ''}>
+    <span>${esc(p.label)}/hr</span></label>`).join('');
 
   return `<section class="card">
-    <h2>Before you dial</h2>
-    <p class="lede">Read these three lines when they pick up. They take fifteen seconds and they
-    are what makes everything afterwards stand up.</p>
+    <h2>Before you get in touch</h2>
+    <p class="lede">Decide your rate, then ${verb.toLowerCase()} these three lines at the start.
+    They take fifteen seconds and they are what makes everything afterwards stand up.</p>
+
+    <fieldset class="field">
+      <legend>How are you contacting ${esc(brand)}?</legend>
+      <div class="choices">${CHANNELS.map((c) => `<label class="choice ${channel === c.id ? 'on' : ''}">
+        <input type="radio" name="channel" value="${c.id}" ${channel === c.id ? 'checked' : ''}>
+        <span>${esc(c.label)}</span></label>`).join('')}</div>
+      <small>${esc(CHANNELS.find((c) => c.id === channel)?.hint ?? '')}</small>
+    </fieldset>
+
+    <fieldset class="field">
+      <legend>What is your time worth?</legend>
+      <div class="choices">${presets}
+        <label class="choice custom ${rate && !RATE_PRESETS.some((p) => p.pence === rate) ? 'on' : ''}">
+          <span>£</span><input type="number" min="0" max="1000" step="1" id="customRate"
+            value="${rate && !RATE_PRESETS.some((p) => p.pence === rate) ? (rate / 100) : ''}" placeholder="other"></label>
+      </div>
+      <small>Name it before you start, so you can say it out loud while they can still avoid it.</small>
+    </fieldset>
 
     <ol class="script">${script.map((line) => `<li>
-      <p class="script-say">“${esc(line.text)}”</p>
+      <p class="script-say">${verb === 'Write' ? '' : '“'}${esc(line.text)}${verb === 'Write' ? '' : '”'}</p>
       <p class="script-why">${esc(line.why)}</p>
     </li>`).join('')}</ol>
 
     <div class="notice quiet">
       <strong>On what that third line is, and is not.</strong>
-      <p>It puts ${esc(brand)} on notice that the clock is running while they can still do
-      something about it. It does not sign them up to anything — you cannot create a debt by
-      reading terms at someone who never asked for them, and the person on the phone has no
-      authority to commit their employer to paying you. What it does is make the eventual
-      request look like something you warned them about, rather than something invented
-      afterwards.</p>
+      <p>It puts ${esc(brand)} on notice, with a timestamp, that the clock is running while they
+      can still do something about it — and the invoice quotes it back. It does not sign them up
+      to anything: you cannot create a debt by reading terms at someone who never asked for them,
+      and the person on the other end has no authority to commit their employer to paying you.
+      The way to turn this into something they are committed to is on the next screen — ask them
+      for it, and record what they say.</p>
     </div>
 
     <div class="notice quiet">
@@ -239,18 +269,23 @@ function stepCallIdle(): string {
       only keeps a text transcript on this device, and <em>Erase everything</em> wipes it.</p>
     </div>
 
-    <button class="btn primary big" id="startCall">Start the call</button>
+    <button class="btn primary big" id="startCall" ${rate ? '' : 'disabled'}>
+      ${rate ? `Start — ${esc(channel === 'email' ? 'writing' : 'the conversation')}` : 'Choose your rate first'}
+    </button>
     ${pastCalls()}
     ${nav('company', { step: 'time', label: 'Skip — log time by hand' })}
   </section>`;
 }
 
-function promptButton(p: Prompt, onHold: boolean): string {
+function promptButton(p: Prompt, onHold: boolean, rateLabel: string): string {
   const isHold = p.kind === 'hold_started';
   const label = isHold && onHold ? 'Back from hold' : p.label;
-  return `<button class="prompt ${isHold && onHold ? 'active' : ''}" data-prompt="${p.kind}">
-    <strong>${esc(label)}</strong>
-    ${p.say ? `<span class="prompt-say">“${esc(p.say)}”</span>` : ''}
+  const done = live?.record.markers.some((m) => m.kind === p.kind) ?? false;
+  const say = p.say?.replace('{rate}', rateLabel);
+  return `<button class="prompt ${isHold && onHold ? 'active' : ''} ${done && !isHold ? 'done' : ''}"
+      data-prompt="${p.kind}">
+    <strong>${esc(label)}${done && !isHold ? ' ✓' : ''}</strong>
+    ${say ? `<span class="prompt-say">“${esc(say)}”</span>` : ''}
     <span class="prompt-why">${esc(p.why)}</span>
   </button>`;
 }
@@ -258,6 +293,7 @@ function promptButton(p: Prompt, onHold: boolean): string {
 function stepCallLive(): string {
   const call = live!.record;
   const onHold = live!.onHoldSince !== null;
+  const rateLabel = state.facts.hourlyRatePence ? formatGbp(state.facts.hourlyRatePence / 100) : '£0.00';
 
   return `<section class="card live">
     <div class="call-head">
@@ -275,11 +311,34 @@ function stepCallLive(): string {
         <input type="text" id="callRef" value="${esc(call.referenceGiven ?? '')}" placeholder="They will have one"></label>
     </div>
 
-    <label class="check"><input type="checkbox" id="noticeGiven" ${call.noticeGiven ? 'checked' : ''}>
-      <span>I told them I am recording</span></label>
+    <div class="checks">
+      <label class="check"><input type="checkbox" id="noticeGiven" ${call.noticeGiven ? 'checked' : ''}>
+        <span>I told them I am recording</span></label>
+      <label class="check"><input type="checkbox" id="rateStated" ${call.rateStatedPence !== null ? 'checked' : ''}>
+        <span>I said my rate is ${esc(rateLabel)} an hour</span></label>
+    </div>
+
+    ${call.compensationAsked ? `<div class="ask-answer">
+      <h3>You asked them to cover the time. What did they say?</h3>
+      <div class="choices">${OUTCOME_OPTIONS.map((o) => `<label class="choice ${call.compensationOutcome === o.id ? 'on' : ''}">
+        <input type="radio" name="outcome" value="${o.id}" ${call.compensationOutcome === o.id ? 'checked' : ''}>
+        <span>${esc(o.label)}</span></label>`).join('')}</div>
+      ${call.compensationOutcome === 'agreed' ? `<label class="field">
+        <span>How much did they agree to? Leave blank if they did not say a figure.</span>
+        <div class="money-input"><span>£</span>
+          <input type="number" min="0" step="0.01" id="agreedAmount"
+            value="${call.agreedAmountPence !== null ? (call.agreedAmountPence / 100).toFixed(2) : ''}" placeholder="0.00"></div>
+        <small>Get their name and a reference before you hang up — that is what makes this stick.</small>
+      </label>` : ''}
+      ${call.compensationOutcome === 'agreed'
+        ? '<p class="hint good">That is the strongest thing in your whole claim. The invoice will lead with it.</p>'
+        : call.compensationOutcome === 'refused'
+        ? '<p class="hint">Fine. Ask the deadlock question next — a clear no on both counts is what gets you to the ombudsman.</p>'
+        : ''}
+    </div>` : ''}
 
     <h3>As it happens</h3>
-    <div class="prompts">${CALL_PROMPTS.filter((p) => p.kind !== 'note').map((p) => promptButton(p, onHold)).join('')}</div>
+    <div class="prompts">${CALL_PROMPTS.filter((p) => p.kind !== 'note').map((p) => promptButton(p, onHold, rateLabel)).join('')}</div>
 
     <h3>Transcript</h3>
     <p class="hint" id="micState">${esc(MIC_COPY[micState])}</p>
@@ -853,7 +912,7 @@ function stopListening() {
 function beginCall() {
   const now = new Date();
   live = {
-    record: newCall(newCallId(), now.toISOString()),
+    record: newCall(newCallId(), now.toISOString(), state.channel),
     startedMs: now.getTime(),
     onHoldSince: null,
     timer: null,
@@ -889,6 +948,7 @@ function markCall(kind: MarkerKind, note?: string) {
   const label = MARKER_LABELS[kind];
   live.record.markers.push({ at, kind, note: note ?? `[${formatClock(at)}] ${label}` });
   if (kind === 'no_further_action') live.record.deadlockStated = true;
+  if (kind === 'compensation_requested') live.record.compensationAsked = true;
   render();
 }
 
@@ -906,7 +966,7 @@ function endCall() {
 
   live = null;
 
-  if (billableMinutes(record) > 0) {
+  if (hasEvidence(record)) {
     update((s) => {
       s.facts.calls.push(record);
       // A stated deadlock is the thing that lets them skip the eight-week wait.
@@ -1001,6 +1061,28 @@ function wire() {
   on<HTMLInputElement>('#agentName', 'input', (el) => { if (live) live.record.agentName = el.value.trim() || null; });
   on<HTMLInputElement>('#callRef', 'input', (el) => { if (live) live.record.referenceGiven = el.value.trim() || null; });
   on<HTMLInputElement>('#noticeGiven', 'change', (el) => { if (live) live.record.noticeGiven = el.checked; });
+  on<HTMLInputElement>('#rateStated', 'change', (el) => {
+    if (!live) return;
+    live.record.rateStatedPence = el.checked ? state.facts.hourlyRatePence : null;
+    live.record.rateStatedAt = el.checked ? elapsed() : null;
+    if (el.checked) markCall('rate_stated');
+  });
+  on<HTMLInputElement>('input[name="outcome"]', 'change', (el) => {
+    if (!live) return;
+    const outcome = el.value as CompensationOutcome;
+    live.record.compensationOutcome = outcome;
+    if (outcome !== 'agreed') live.record.agreedAmountPence = null;
+    const option = OUTCOME_OPTIONS.find((o) => o.id === outcome);
+    if (option) markCall(option.kind);
+    else render();
+  });
+  on<HTMLInputElement>('#agreedAmount', 'change', (el) => {
+    if (!live) return;
+    const pounds = Number(el.value);
+    live.record.agreedAmountPence = pounds > 0 ? Math.round(pounds * 100) : null;
+  });
+  on<HTMLInputElement>('input[name="channel"]', 'change', (el) =>
+    update((s) => { s.channel = el.value as ConversationChannel; }));
   const addNote = () => {
     const input = document.getElementById('noteText') as HTMLInputElement | null;
     if (!input || !input.value.trim()) return;

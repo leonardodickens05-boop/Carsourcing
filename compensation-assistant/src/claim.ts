@@ -12,7 +12,7 @@
 
 import type { CaseFacts, Claim, RequestedAmount, RulesPack, TimeEvent } from './types.js';
 import { calculateEntitlement, type CalculateOptions } from './engine.js';
-import { billableMinutes, describeCall, plural, totalCallMinutes } from './call.js';
+import { agreementFrom, billableMinutes, describeCall, plural, totalCallMinutes } from './call.js';
 import { formatUk } from './dates.js';
 import { formatPence, poundsFromPence } from './money.js';
 
@@ -41,6 +41,11 @@ export function timeAmountPence(minutes: number, hourlyRatePence: number): numbe
 function emptyRequest(standing: RequestedAmount['standing'], note: string): RequestedAmount {
   return { total: 0, lines: [], standing, note };
 }
+
+export const AGREED_NOTE =
+  'Someone at the company agreed to cover this. That is a promise they actually ' +
+  'made, not one inferred from how the conversation went — which is why it is the ' +
+  'strongest line in the whole claim. Quote the name, the date and the reference.';
 
 export const TIME_CLAIM_NOTE =
   'This part is what you are asking for, not what you are owed. No rule entitles ' +
@@ -132,11 +137,37 @@ export function buildClaim(
   options: CalculateOptions = {}
 ): Claim {
   const entitlement = calculateEntitlement(facts, pack, options);
-  const time = calculateTimeRequest(facts);
   const costs = calculateCosts(facts);
+  const agreedOnCall = agreementFrom(facts.calls);
+
+  let time = calculateTimeRequest(facts);
+  // A recorded yes from a named person changes what this is. Nothing else does.
+  if (agreedOnCall) {
+    if (agreedOnCall.amount !== null && agreedOnCall.amount > 0) {
+      // They named a figure. That figure is the promise; the computed time is
+      // what it was worth, kept as supporting detail rather than as the ask.
+      const worked = time.lines.map((l) => l.basis).join(' ');
+      const detail = worked ? ` For reference, the time itself: ${worked}` : '';
+      time = {
+        total: agreedOnCall.amount,
+        lines: [{
+          rule: 'time_agreed_on_call',
+          basis:
+            `Compensation for time, agreed${agreedOnCall.by ? ` by ${agreedOnCall.by}` : ''} on ` +
+            `${formatUk(agreedOnCall.on)}` +
+            `${agreedOnCall.reference ? `, reference ${agreedOnCall.reference}` : ''}.${detail}`,
+          amount: agreedOnCall.amount
+        }],
+        standing: 'agreed_on_call',
+        note: AGREED_NOTE
+      };
+    } else if (time.lines.length > 0) {
+      time = { ...time, standing: 'agreed_on_call', note: AGREED_NOTE };
+    }
+  }
   const entitlementTotal = entitlement.eligible ? entitlement.total : 0;
   const grandTotal = poundsFromPence(
     Math.round(entitlementTotal * 100) + Math.round(time.total * 100) + Math.round(costs.total * 100)
   );
-  return { entitlement, time, costs, grandTotal };
+  return { entitlement, time, costs, agreedOnCall, grandTotal };
 }
