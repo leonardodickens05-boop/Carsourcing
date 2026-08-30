@@ -1,36 +1,60 @@
 /* Owed — consumer compensation assistant.
-   Calm, plain, unhurried. Nothing here should feel like a claims advert. */
+   Calm, plain, unhurried. This is a civic tool, not a claims advert:
+   Public Sans for the interface, Newsreader for headings and the letter
+   itself, and a single deep-green accent that only ever marks money.
+
+   Themes resolve in three states: the un-stamped default (system), and the
+   two explicit data-theme stamps. Every colour is a token so all three agree. */
 
 :root {
   color-scheme: light dark;
-  --paper: #f6f5f2;
+  --paper: #f5f4f0;
   --surface: #ffffff;
-  --ink: #16181d;
-  --muted: #5b6170;
-  --line: #e2e0da;
+  --ink: #191c1a;
+  --muted: #59635f;
+  --line: #e2e1d9;
   --accent: #1d6b58;
-  --accent-soft: #e7f1ed;
-  --warn-ink: #7a4b06;
-  --warn-bg: #fdf4e3;
-  --warn-line: #efd9ac;
+  --accent-soft: #e5f0ec;
+  --accent-ink: #ffffff;
+  --warn-ink: #77490a;
+  --warn-bg: #fbf3e4;
+  --warn-line: #ebd7ad;
   --radius: 14px;
-  --shadow: 0 1px 2px rgba(20, 22, 28, .05), 0 8px 24px -12px rgba(20, 22, 28, .18);
+  --shadow: 0 1px 2px rgba(20, 26, 23, .05), 0 8px 24px -12px rgba(20, 26, 23, .18);
+  --sans: "Public Sans", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  --serif: "Newsreader", ui-serif, Georgia, "Times New Roman", serif;
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #14161a;
-    --surface: #1c1f25;
-    --ink: #eceef2;
-    --muted: #a2a9b8;
-    --line: #2c3038;
-    --accent: #62c1a5;
-    --accent-soft: #1c2f2a;
-    --warn-ink: #f0c884;
-    --warn-bg: #2a2115;
-    --warn-line: #4a3a1d;
+  :root:not([data-theme="light"]) {
+    --paper: #131614;
+    --surface: #1b201d;
+    --ink: #e9ece9;
+    --muted: #99a49f;
+    --line: #2a302d;
+    --accent: #6cc5a8;
+    --accent-soft: #1a2b26;
+    --accent-ink: #0d1f19;
+    --warn-ink: #efc783;
+    --warn-bg: #292014;
+    --warn-line: #48391d;
     --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 24px -12px rgba(0, 0, 0, .7);
   }
+}
+
+:root[data-theme="dark"] {
+  --paper: #131614;
+  --surface: #1b201d;
+  --ink: #e9ece9;
+  --muted: #99a49f;
+  --line: #2a302d;
+  --accent: #6cc5a8;
+  --accent-soft: #1a2b26;
+  --accent-ink: #0d1f19;
+  --warn-ink: #efc783;
+  --warn-bg: #292014;
+  --warn-line: #48391d;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 24px -12px rgba(0, 0, 0, .7);
 }
 
 * { box-sizing: border-box; }
@@ -39,19 +63,19 @@ body {
   margin: 0;
   background: var(--paper);
   color: var(--ink);
-  font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+  font: 16px/1.6 var(--sans);
   -webkit-font-smoothing: antialiased;
 }
 
 .wrap { max-width: 720px; margin: 0 auto; padding: 0 20px; }
 
 .masthead { padding: 28px 0 8px; }
-.brand { display: flex; align-items: center; gap: 10px; font-size: 22px; font-weight: 680; letter-spacing: -.02em; }
+.brand { display: flex; align-items: center; gap: 10px; font-family: var(--serif); font-size: 26px; font-weight: 500; letter-spacing: -.01em; }
 .mark {
   display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px;
-  background: var(--accent); color: #fff; font-size: 17px; font-weight: 700;
+  background: var(--accent); color: var(--accent-ink); font-size: 17px; font-weight: 700;
+  font-family: var(--sans);
 }
-@media (prefers-color-scheme: dark) { .mark { color: #10201b; } }
 .strap { margin: 4px 0 0 40px; color: var(--muted); font-size: 14px; }
 
 main { padding-bottom: 64px; }
@@ -69,7 +93,7 @@ main { padding-bottom: 64px; }
   display: grid; place-items: center; width: 21px; height: 21px; border-radius: 50%;
   background: var(--line); color: var(--muted); font-size: 11px; font-weight: 650;
 }
-.steps li.now .dot { background: var(--accent); color: var(--surface); }
+.steps li.now .dot { background: var(--accent); color: var(--accent-ink); }
 .steps li.done .dot { background: var(--accent-soft); color: var(--accent); }
 @media (max-width: 620px) { .steps .lbl { display: none; } .steps li { padding: 5px; } .steps li.now .lbl { display: inline; } }
 
@@ -80,8 +104,10 @@ main { padding-bottom: 64px; }
 }
 @media (max-width: 620px) { .card { padding: 20px; } }
 
-h2 { margin: 0 0 6px; font-size: 25px; letter-spacing: -.02em; line-height: 1.2; }
-h3 { margin: 26px 0 10px; font-size: 16px; letter-spacing: -.01em; }
+h2 { margin: 0 0 6px; font-family: var(--serif); font-size: 30px; font-weight: 500;
+     letter-spacing: -.01em; line-height: 1.15; text-wrap: balance; }
+h3 { margin: 26px 0 10px; font-size: 13px; font-weight: 650; text-transform: uppercase;
+     letter-spacing: .07em; color: var(--muted); }
 .lede { margin: 0 0 22px; color: var(--muted); }
 .hint, small { color: var(--muted); font-size: 13.5px; line-height: 1.5; }
 .empty { color: var(--muted); font-size: 14px; margin: 6px 0; }
@@ -148,13 +174,14 @@ input:focus, select:focus, button:focus-visible {
 .total.zero { background: var(--paper); border-color: var(--line); }
 .total-label { color: var(--accent); font-size: 14px; font-weight: 620; }
 .total.zero .total-label { color: var(--muted); }
-.total-figure { font-size: 42px; font-weight: 700; letter-spacing: -.03em; line-height: 1.1; }
+.total-figure { font-family: var(--serif); font-size: 48px; font-weight: 500;
+  letter-spacing: -.02em; line-height: 1.05; font-variant-numeric: tabular-nums; }
 
 .lines { list-style: none; margin: 0 0 8px; padding: 0; }
 .lines li { padding: 15px 0; border-top: 1px solid var(--line); }
 .line-head { display: flex; justify-content: space-between; gap: 16px; align-items: baseline; }
 .line-label { font-weight: 620; font-size: 15.5px; }
-.line-amount { font-weight: 680; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.line-amount { font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .line-basis { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
 .line-rule { margin: 6px 0 0; color: var(--muted); font-size: 12.5px; }
 code {
@@ -163,7 +190,7 @@ code {
 }
 
 .caveats { margin-top: 20px; padding: 18px; background: var(--paper); border-radius: 12px; border: 1px solid var(--line); }
-.caveats h3 { margin: 0 0 10px; }
+.caveats h3 { margin: 0 0 12px; }
 .caveats ul { margin: 0; padding-left: 20px; }
 .caveats li { color: var(--muted); font-size: 14px; margin-bottom: 9px; }
 .caveats li:last-child { margin-bottom: 0; }
@@ -173,7 +200,7 @@ code {
 .letter {
   white-space: pre-wrap; word-wrap: break-word; margin: 0;
   background: var(--paper); border: 1px solid var(--line); border-radius: 12px;
-  padding: 22px; font: 15px/1.65 ui-serif, Georgia, "Times New Roman", serif;
+  padding: 24px; font: 400 16px/1.7 var(--serif);
   max-height: 460px; overflow-y: auto;
 }
 .letter-meta { margin-top: 8px; color: var(--muted); font-size: 13px; }
@@ -197,8 +224,7 @@ code {
   color: var(--ink); cursor: pointer;
 }
 .btn:hover:not(:disabled) { border-color: var(--muted); }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--surface); }
-@media (prefers-color-scheme: dark) { .btn.primary { color: #0f1f1a; } }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .btn.primary:disabled { opacity: .4; cursor: not-allowed; }
 .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
 .btn.ghost:hover { color: var(--ink); }

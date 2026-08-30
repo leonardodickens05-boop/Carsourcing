@@ -51,6 +51,7 @@ src/
   extraction.ts   the model's schema, system prompt, and output validator
   web/            the wizard
 test/             node:test suites, plus a browser walkthrough
+build-artifact.mjs  bundles the wizard into one self-contained HTML file
 ```
 
 ## Running it
@@ -61,6 +62,7 @@ npm test            # the maths, the letter, the clock — 61 tests
 npm run build       # typecheck + bundle the wizard into app.js
 npx serve .         # or any static server; open the folder
 npm run test:browser  # optional: walks the whole wizard in a real browser
+npm run build:single  # one self-contained owed.html, rules packs inlined
 ```
 
 The wizard is static. It fetches `rules/index.json` at runtime, so it is served

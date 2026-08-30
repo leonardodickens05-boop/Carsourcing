@@ -10,7 +10,8 @@
     "build": "npm run build:lib && npm run build:web",
     "test": "npm run build:lib && node --test dist/test/*.test.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test:browser": "npm run build:web && node test/browser-walkthrough.mjs"
+    "test:browser": "npm run build:web && node test/browser-walkthrough.mjs",
+    "build:single": "npm run build:web && node build-artifact.mjs owed.html"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

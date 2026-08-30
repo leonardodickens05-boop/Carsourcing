@@ -885,7 +885,7 @@ ${senderName}`);
 
     <div class="btn-row">
       <button class="btn primary" id="copyLetter">Copy the letter</button>
-      <button class="btn" id="downloadLetter">Download as a text file</button>
+      ${window.__NO_DOWNLOADS__ ? "" : '<button class="btn" id="downloadLetter">Download as a text file</button>'}
     </div>
 
     ${nav("result", { step: "clock", label: "I have sent it" })}
