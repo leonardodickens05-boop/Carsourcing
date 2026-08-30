@@ -78,10 +78,8 @@ export function calculateEntitlement(
 
   /* ---------------- eligibility gates ---------------- */
 
-  if (!facts.providerSlug) {
-    return ineligible(
-      'We need to know which provider the service is with before anything can be worked out.'
-    );
+  if (!facts.providerSlug && !facts.brand.trim()) {
+    return ineligible('We need to know which company this is about.');
   }
 
   const provider = findProvider(pack, facts.providerSlug);
@@ -94,7 +92,9 @@ export function calculateEntitlement(
 
   if (facts.accountType === null) {
     return ineligible(
-      'We need to know whether this is a residential or a business account. The scheme covers residential customers only.'
+      `${provider.name} is in the compensation scheme, but we need to know whether this is a ` +
+        'residential or a business account before applying it. The scheme covers residential ' +
+        'customers only.'
     );
   }
 

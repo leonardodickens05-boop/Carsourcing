@@ -3,11 +3,15 @@
  *
  * The UI collects confirmed facts and hands them to the engine. It never
  * computes an amount of its own — every figure on screen comes back from
- * `calculateEntitlement`, and every line names the rule that produced it.
+ * `buildClaim`, and every part of that figure carries its standing with it:
+ * what a published rule makes payable, versus what the user is asking for.
  */
 
-import type { AdrScheme, CaseFacts, Entitlement, RulesPack } from '../types.js';
-import { calculateEntitlement, buildCalculationRecord, findProvider } from '../engine.js';
+import type { CaseFacts, Claim, RulesPack, TimeEvent } from '../types.js';
+import { buildCalculationRecord, findProvider } from '../engine.js';
+import { buildClaim, CHANNEL_LABELS, totalMinutes } from '../claim.js';
+import { matchBrand } from '../brand.js';
+import { buildEmail, buildInvoice, renderInvoiceText, type InvoiceDocument } from '../documents.js';
 import { buildLetter } from '../letter.js';
 import { caseClock, escalationRoute, buildEscalationSummary } from '../escalation.js';
 import { loadPacks, selectPack, pricingDate } from '../rules.js';
@@ -15,28 +19,52 @@ import { formatUk, todayIso, isIsoDate } from '../dates.js';
 import { formatGbp } from '../money.js';
 import {
   type AppState, type Step, freshState, loadState, saveState, wipeState,
-  providerOptions, factsWithIssues, RETENTION_DAYS
+  factsForCalculation, RATE_PRESETS, RETENTION_DAYS
 } from './state.js';
 
 declare global {
   interface Window {
     __RULES_PACKS__?: RulesPack[];
-    /** Set by the single-file build: its host sandbox blocks file downloads. */
+    /** Set by the single-file build, whose host sandbox blocks direct downloads. */
     __NO_DOWNLOADS__?: boolean;
+    jspdf?: { jsPDF: new (opts?: unknown) => JsPdf };
+    claude?: { use(name: string): Promise<unknown> };
   }
 }
 
+/** The host's mediated file save, where the page is not allowed to download directly. */
+type DownloadsApi = {
+  save(request: { filename: string; data: Blob }): Promise<{ status: 'saved' }>;
+};
+
+type JsPdf = {
+  setFont(name: string, style?: string): void;
+  setFontSize(size: number): void;
+  setTextColor(r: number, g?: number, b?: number): void;
+  setDrawColor(r: number, g?: number, b?: number): void;
+  text(text: string | string[], x: number, y: number, opts?: unknown): void;
+  line(x1: number, y1: number, x2: number, y2: number): void;
+  splitTextToSize(text: string, width: number): string[];
+  addPage(): void;
+  save(name: string): void;
+  output(type: string): unknown;
+};
+
 const STEPS: Array<{ id: Step; label: string }> = [
-  { id: 'start', label: 'Your provider' },
-  { id: 'issue', label: 'What went wrong' },
-  { id: 'details', label: 'The details' },
-  { id: 'result', label: 'What you are owed' },
-  { id: 'letter', label: 'Your letter' },
-  { id: 'clock', label: 'The 8-week clock' }
+  { id: 'company', label: 'The company' },
+  { id: 'time', label: 'Your time' },
+  { id: 'extras', label: 'Costs' },
+  { id: 'figure', label: 'Your figure' },
+  { id: 'documents', label: 'Email & invoice' },
+  { id: 'clock', label: 'The clock' }
 ];
 
 let packs: RulesPack[] = [];
 let state: AppState = freshState();
+let docTab: 'email' | 'invoice' | 'letter' = 'email';
+/** null until resolved; stays null where the host does not mediate saves. */
+let downloadsApi: DownloadsApi | null = null;
+let downloadsResolved = false;
 const root = () => document.getElementById('app') as HTMLElement;
 
 const esc = (s: unknown) =>
@@ -45,7 +73,9 @@ const esc = (s: unknown) =>
 
 function currentPack(facts: CaseFacts): RulesPack {
   const date = pricingDate(
-    [facts.faultReportedDate, facts.promisedStartDate, ...facts.appointments.map((a) => a.date)],
+    [facts.faultReportedDate, facts.promisedStartDate,
+     ...facts.appointments.map((a) => a.date),
+     ...facts.timeEvents.map((e) => e.date)],
     todayIso()
   );
   return selectPack(packs, date);
@@ -62,6 +92,15 @@ function update(fn: (s: AppState) => void) {
   fn(state);
   saveState(state);
   render();
+}
+
+function docInput(pack: RulesPack, facts: CaseFacts, claim: Claim) {
+  return {
+    facts, claim, pack,
+    senderName: state.senderName.trim() || '[your name]',
+    senderEmail: state.senderEmail.trim(),
+    accountNumber: state.accountNumber.trim() || null
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -84,297 +123,397 @@ function nav(back: Step | null, next: { step: Step; label: string } | null, next
 }
 
 /* ------------------------------------------------------------------ */
-/* Step 1 — provider and account type                                  */
+/* Step 1 — the company, and what happened                             */
 /* ------------------------------------------------------------------ */
 
-function stepStart(pack: RulesPack): string {
+function stepCompany(pack: RulesPack): string {
   const f = state.facts;
-  const options = providerOptions(pack)
-    .map((p) => `<option value="${esc(p.slug)}" ${f.providerSlug === p.slug ? 'selected' : ''}>${esc(p.name)}</option>`)
-    .join('');
-
-  const notCovered = f.providerSlug === '__other__';
+  const matched = f.brand.trim() ? matchBrand(pack, f.brand) : null;
 
   return `<section class="card">
-    <h2>Who is your provider?</h2>
-    <p class="lede">${esc(pack.scheme.summary)}</p>
+    <h2>Who wasted your time?</h2>
+    <p class="lede">Any company. If they happen to be covered by a compensation scheme with
+    published rates, we will add that on top — but the time is the point.</p>
 
     <label class="field">
-      <span>Provider</span>
-      <select id="provider">
-        <option value="">Choose your provider…</option>
-        ${options}
-        <option value="__other__" ${notCovered ? 'selected' : ''}>Someone else / not listed</option>
-      </select>
+      <span>Company name</span>
+      <input type="text" id="brand" value="${esc(f.brand)}" placeholder="Currys, British Gas, Ryanair, your bank…" autocomplete="organization">
     </label>
 
-    ${notCovered ? `<div class="notice warn">
-      <strong>${esc(pack.nonMemberRoute.headline)}</strong>
-      <p>${esc(pack.nonMemberRoute.detail)}</p>
+    ${matched ? `<div class="notice accent">
+      <strong>${esc(matched.name)} is in the Ofcom automatic compensation scheme.</strong>
+      <p>That means some of what you are owed has a published rate behind it and is genuinely
+      enforceable. We will ask a few extra questions later to work that part out.</p>
+    </div>` : f.brand.trim() ? `<div class="notice quiet">
+      <p><strong>${esc(f.brand.trim())}</strong> is not in a scheme we hold published rates for —
+      which is the normal case. Your claim will be built from your time and your costs.</p>
     </div>` : ''}
 
-    <fieldset class="field">
-      <legend>Is this a home account or a business account?</legend>
-      <div class="choices">
-        ${['residential', 'business'].map((v) => `<label class="choice ${f.accountType === v ? 'on' : ''}">
-          <input type="radio" name="accountType" value="${v}" ${f.accountType === v ? 'checked' : ''}>
-          <span>${v === 'residential' ? 'Home' : 'Business'}</span>
-        </label>`).join('')}
-      </div>
-    </fieldset>
-
-    ${f.accountType === 'business' ? `<div class="notice warn">
-      <strong>The scheme does not cover business lines.</strong>
-      <p>${esc(pack.policy.residentialOnlyReason)}</p>
-    </div>` : ''}
+    <label class="field">
+      <span>What happened?</span>
+      <textarea id="summary" rows="5" placeholder="The oven arrived broken. Three replacement deliveries were cancelled on the day, twice while I was waiting at home.">${esc(f.summary)}</textarea>
+      <small>In your own words. This goes into the email as you write it — we do not rewrite it,
+      and nothing here is used to work out a figure.</small>
+    </label>
 
     <div class="notice quiet">
-      <strong>What we do with your answers.</strong>
-      <p>Everything you type stays in this browser — nothing is uploaded to us, and there is
-      no account to create. A saved case is kept on this device for up to ${RETENTION_DAYS} days
-      and you can erase it at any time with <em>Erase everything</em> at the bottom of the page.</p>
+      <strong>What we do with this.</strong>
+      <p>Everything stays in this browser — nothing is uploaded and there is no account to create.
+      A saved case is kept on this device for up to ${RETENTION_DAYS} days, and
+      <em>Erase everything</em> at the bottom of the page wipes it.</p>
     </div>
 
-    ${nav(null, { step: 'issue', label: 'Continue' },
-      !!f.providerSlug && f.providerSlug !== '__other__' && f.accountType === 'residential')}
+    ${nav(null, { step: 'time', label: 'Continue' }, f.brand.trim().length > 1)}
   </section>`;
 }
 
 /* ------------------------------------------------------------------ */
-/* Step 2 — which things went wrong                                    */
+/* Step 2 — the time log                                               */
 /* ------------------------------------------------------------------ */
 
-function stepIssue(pack: RulesPack): string {
-  const i = state.issues;
-  const box = (key: keyof typeof i, title: string, blurb: string, rate: string) =>
-    `<label class="tile ${i[key] ? 'on' : ''}">
-      <input type="checkbox" data-issue="${key}" ${i[key] ? 'checked' : ''}>
-      <span class="tile-body">
-        <strong>${esc(title)}</strong>
-        <span>${esc(blurb)}</span>
-        <span class="rate">${esc(rate)}</span>
-      </span>
-    </label>`;
+function stepTime(): string {
+  const events = state.facts.timeEvents;
+  const minutes = totalMinutes(events);
 
-  const any = i.lossOfService || i.missedAppointment || i.delayedStart;
+  const rows = events.map((e, i) => `<div class="event" data-idx="${i}">
+    <div class="event-grid">
+      <label class="field tight"><span>Date</span>
+        <input type="date" data-ev-date="${i}" value="${e.date ? esc(e.date) : ''}"></label>
+      <label class="field tight"><span>Minutes</span>
+        <input type="number" min="0" max="1440" step="1" data-ev-min="${i}" value="${e.minutes || ''}" placeholder="45"></label>
+      <label class="field tight"><span>How</span>
+        <select data-ev-channel="${i}">
+          ${(Object.keys(CHANNEL_LABELS) as Array<TimeEvent['channel']>).map((c) =>
+            `<option value="${c}" ${e.channel === c ? 'selected' : ''}>${esc(CHANNEL_LABELS[c])}</option>`).join('')}
+        </select></label>
+      <button class="btn tiny ghost" data-remove-ev="${i}">Remove</button>
+    </div>
+    <label class="field tight"><span>What happened on this one</span>
+      <input type="text" data-ev-desc="${i}" value="${esc(e.description)}" placeholder="Held 25 minutes, then cut off"></label>
+  </div>`).join('');
 
   return `<section class="card">
-    <h2>What went wrong?</h2>
-    <p class="lede">Tick everything that applies. Each one is paid separately.</p>
-    <div class="tiles">
-      ${box('lossOfService', 'My service stopped working',
-        'A total loss of service that took more than two full working days to fix.',
-        `${formatGbp(pack.rules.loss_of_service.ratePence / 100)} a day`)}
-      ${box('missedAppointment', 'An engineer did not turn up',
-        'Or the appointment was cancelled with less than 24 hours’ notice.',
-        `${formatGbp(pack.rules.missed_appointment.ratePence / 100)} each`)}
-      ${box('delayedStart', 'My new service started late',
-        'It did not go live on the date you were promised.',
-        `${formatGbp(pack.rules.delayed_start.ratePence / 100)} a day`)}
-    </div>
-    ${nav('start', { step: 'details', label: 'Continue' }, any)}
+    <h2>How much of your time did they take?</h2>
+    <p class="lede">One entry per call, chat or email. Include the hold time — that is the part
+    companies never count, and it is usually most of it.</p>
+
+    <div class="events">${rows || '<p class="empty">No contact logged yet. Add the first one below.</p>'}</div>
+    <button class="btn small" id="addEvent">Add a call or message</button>
+
+    ${minutes > 0 ? `<div class="tally">
+      <span>${events.length} contact${events.length === 1 ? '' : 's'}</span>
+      <strong>${esc(formatDuration(minutes))}</strong>
+    </div>` : ''}
+
+    ${nav('company', { step: 'extras', label: 'Continue' })}
   </section>`;
 }
 
+function formatDuration(minutes: number): string {
+  if (minutes < 60) return `${minutes} minutes`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m === 0 ? `${h} hour${h === 1 ? '' : 's'}` : `${h}h ${m}m`;
+}
+
 /* ------------------------------------------------------------------ */
-/* Step 3 — the dates                                                  */
+/* Step 3 — costs, references, and the regulated extras                */
 /* ------------------------------------------------------------------ */
 
 function dateField(id: string, label: string, value: string | null, hint = ''): string {
-  return `<label class="field">
-    <span>${esc(label)}</span>
+  return `<label class="field"><span>${esc(label)}</span>
     <input type="date" id="${id}" value="${value ? esc(value) : ''}">
-    ${hint ? `<small>${esc(hint)}</small>` : ''}
-  </label>`;
+    ${hint ? `<small>${esc(hint)}</small>` : ''}</label>`;
 }
 
-function stepDetails(pack: RulesPack): string {
+function regulatedBlock(pack: RulesPack): string {
   const f = state.facts;
-  const i = state.issues;
+  const i = state.regulatedIssues;
+  const provider = findProvider(pack, f.providerSlug);
+  if (!provider) return '';
+
+  const tile = (key: keyof typeof i, title: string, rate: string) =>
+    `<label class="tile ${i[key] ? 'on' : ''}">
+      <input type="checkbox" data-reg="${key}" ${i[key] ? 'checked' : ''}>
+      <span class="tile-body"><strong>${esc(title)}</strong><span class="rate">${esc(rate)}</span></span>
+    </label>`;
+
   const blocks: string[] = [];
 
   if (i.lossOfService) {
-    blocks.push(`<div class="block">
-      <h3>Your service stopped working</h3>
-
-      <fieldset class="field">
-        <legend>Did you have no service at all?</legend>
-        <div class="choices">
-          <label class="choice ${f.totalLossConfirmed === true ? 'on' : ''}">
-            <input type="radio" name="totalLoss" value="yes" ${f.totalLossConfirmed === true ? 'checked' : ''}>
-            <span>No service at all</span>
-          </label>
-          <label class="choice ${f.totalLossConfirmed === false ? 'on' : ''}">
-            <input type="radio" name="totalLoss" value="no" ${f.totalLossConfirmed === false ? 'checked' : ''}>
-            <span>Slow or dropping in and out</span>
-          </label>
-        </div>
-        <small>${esc(pack.policy.totalLossOnlyReason)}</small>
-      </fieldset>
-
-      ${f.totalLossConfirmed === false ? `<div class="notice warn">
-        <p>${esc(pack.policy.totalLossOnlyReason)} You can still complain, but the fixed rate will not apply.</p>
-      </div>` : ''}
-
-      ${dateField('faultReportedDate', 'The date you first reported the fault', f.faultReportedDate,
-        'The clock starts when you report it. An outage you never reported earns nothing.')}
-      ${dateField('serviceRestoredDate', 'The date it came back', f.serviceRestoredDate,
-        'Leave blank if it is still not working.')}
-
-      <label class="check">
-        <input type="checkbox" id="bothServices" ${f.bothServicesAffected ? 'checked' : ''}>
-        <span>Broadband and landline both went down</span>
-      </label>
-      ${f.bothServicesAffected ? `<small class="hint">${esc(pack.policy.singleServiceReason)}</small>` : ''}
-    </div>`);
+    blocks.push(`<fieldset class="field">
+      <legend>Did you have no service at all?</legend>
+      <div class="choices">
+        <label class="choice ${f.totalLossConfirmed === true ? 'on' : ''}">
+          <input type="radio" name="totalLoss" value="yes" ${f.totalLossConfirmed === true ? 'checked' : ''}><span>No service at all</span></label>
+        <label class="choice ${f.totalLossConfirmed === false ? 'on' : ''}">
+          <input type="radio" name="totalLoss" value="no" ${f.totalLossConfirmed === false ? 'checked' : ''}><span>Slow or dropping out</span></label>
+      </div>
+      <small>${esc(pack.policy.totalLossOnlyReason)}</small>
+    </fieldset>
+    ${dateField('faultReportedDate', 'Date you first reported it', f.faultReportedDate,
+      'The clock starts when you report it. An outage you never reported earns nothing.')}
+    ${dateField('serviceRestoredDate', 'Date it came back', f.serviceRestoredDate, 'Leave blank if still down.')}
+    <label class="check"><input type="checkbox" id="bothServices" ${f.bothServicesAffected ? 'checked' : ''}>
+      <span>Broadband and landline both went down</span></label>`);
   }
 
   if (i.missedAppointment) {
-    const rows = f.appointments.map((a, idx) => `<div class="appt" data-idx="${idx}">
+    const rows = f.appointments.map((a, idx) => `<div class="appt">
       <input type="date" data-appt-date="${idx}" value="${esc(a.date)}">
       <select data-appt-kind="${idx}">
         <option value="missed" ${a.kind === 'missed' ? 'selected' : ''}>Engineer did not turn up</option>
-        <option value="cancelled_short_notice" ${a.kind === 'cancelled_short_notice' ? 'selected' : ''}>Cancelled by the provider</option>
+        <option value="cancelled_short_notice" ${a.kind === 'cancelled_short_notice' ? 'selected' : ''}>Cancelled by them</option>
       </select>
       ${a.kind === 'cancelled_short_notice'
         ? `<input type="number" min="0" max="720" placeholder="Hours' notice" data-appt-notice="${idx}" value="${a.noticeHours ?? ''}">`
         : '<span class="spacer"></span>'}
-      <button class="btn tiny ghost" data-remove-appt="${idx}" aria-label="Remove">Remove</button>
-    </div>`).join('');
-
-    blocks.push(`<div class="block">
-      <h3>Engineer appointments</h3>
-      <p class="hint">Add each appointment that was missed, or cancelled on you with under
-      ${pack.rules.missed_appointment.cancellationNoticeHours} hours’ notice.</p>
-      <div class="appts">${rows || '<p class="empty">No appointments added yet.</p>'}</div>
-      <button class="btn small" id="addAppt">Add an appointment</button>
-    </div>`);
+      <button class="btn tiny ghost" data-remove-appt="${idx}">Remove</button></div>`).join('');
+    blocks.push(`<div class="appts">${rows || '<p class="empty">No appointments added yet.</p>'}</div>
+      <button class="btn small" id="addAppt">Add an appointment</button>`);
   }
 
   if (i.delayedStart) {
-    blocks.push(`<div class="block">
-      <h3>Your new service started late</h3>
-      ${dateField('promisedStartDate', 'The date you were promised', f.promisedStartDate)}
-      ${dateField('actualStartDate', 'The date it actually started', f.actualStartDate,
-        'Leave blank if it still has not started.')}
-    </div>`);
+    blocks.push(`${dateField('promisedStartDate', 'Date you were promised', f.promisedStartDate)}
+      ${dateField('actualStartDate', 'Date it actually started', f.actualStartDate, 'Leave blank if it still has not.')}`);
   }
 
-  blocks.push(`<div class="block">
-    <h3>Anything else worth quoting</h3>
-    <label class="field">
-      <span>Reference numbers you were given</span>
-      <input type="text" id="refs" value="${esc(f.referenceNumbers.join(', '))}" placeholder="e.g. VOL012-3456789, CR-99201">
-      <small>Separate them with commas. Copy them exactly — we will not tidy them up.</small>
-    </label>
-    <fieldset class="field">
-      <legend>Has any credit for this already appeared on a bill?</legend>
-      <div class="choices">
-        ${[['yes', 'Yes, some'], ['no', 'No'], ['unknown', 'Not sure']].map(([v, label]) => {
-          const on = (v === 'yes' && f.alreadyCredited === true) ||
-                     (v === 'no' && f.alreadyCredited === false) ||
-                     (v === 'unknown' && f.alreadyCredited === null);
-          return `<label class="choice ${on ? 'on' : ''}">
-            <input type="radio" name="credited" value="${v}" ${on ? 'checked' : ''}><span>${esc(label as string)}</span>
-          </label>`;
-        }).join('')}
-      </div>
-      <small>This money is supposed to arrive automatically as a bill credit, so it is worth checking first.</small>
-    </fieldset>
-  </div>`);
-
-  return `<section class="card">
-    <h2>The details</h2>
-    <p class="lede">Only the dates matter to the maths. Leave anything you are unsure of blank —
-    we would rather leave a line out than guess it.</p>
-    ${blocks.join('')}
-    ${nav('issue', { step: 'result', label: 'Work out what I am owed' })}
-  </section>`;
-}
-
-/* ------------------------------------------------------------------ */
-/* Step 4 — the figure                                                 */
-/* ------------------------------------------------------------------ */
-
-function renderEntitlement(e: Entitlement, pack: RulesPack): string {
-  if (!e.eligible) {
-    return `<div class="notice warn big">
-      <strong>We are not going to put a figure on this.</strong>
-      <p>${esc(e.ineligibleReason)}</p>
-    </div>`;
-  }
-
-  const lines = e.lines.map((l) => {
-    const rule = (pack.rules as Record<string, { label: string; provision: string }>)[l.rule];
-    return `<li>
-      <div class="line-head">
-        <span class="line-label">${esc(rule?.label ?? l.rule)}</span>
-        <span class="line-amount">${esc(formatGbp(l.amount))}</span>
-      </div>
-      <p class="line-basis">${esc(l.basis)}</p>
-      <p class="line-rule"><code>${esc(l.rule)}</code> · ${esc(rule?.provision ?? '')}</p>
-    </li>`;
-  }).join('');
-
-  return `
-    <div class="total ${e.total > 0 ? '' : 'zero'}">
-      <span class="total-label">${e.total > 0 ? 'You should have been paid' : 'Nothing is due under the fixed scheme rates'}</span>
-      ${e.total > 0 ? `<span class="total-figure">${esc(formatGbp(e.total))}</span>` : ''}
+  return `<div class="block">
+    <h3>Published-rate compensation from ${esc(provider.name)}</h3>
+    <p class="hint">These have fixed rates behind them, so they are the enforceable part.
+    Tick anything that applies.</p>
+    <div class="tiles">
+      ${tile('lossOfService', 'My service stopped working', `${formatGbp(pack.rules.loss_of_service.ratePence / 100)} a day`)}
+      ${tile('missedAppointment', 'An engineer did not turn up', `${formatGbp(pack.rules.missed_appointment.ratePence / 100)} each`)}
+      ${tile('delayedStart', 'My new service started late', `${formatGbp(pack.rules.delayed_start.ratePence / 100)} a day`)}
     </div>
-    ${e.lines.length ? `<ul class="lines">${lines}</ul>` : ''}
-    ${e.caveats.length ? `<div class="caveats">
-      <h3>Things to know</h3>
-      <ul>${e.caveats.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>
-    </div>` : ''}`;
+    ${blocks.join('')}
+    ${state.regulatedIssues.lossOfService || state.regulatedIssues.missedAppointment || state.regulatedIssues.delayedStart
+      ? `<fieldset class="field"><legend>Is this a home account or a business account?</legend>
+        <div class="choices">
+          ${['residential', 'business'].map((v) => `<label class="choice ${f.accountType === v ? 'on' : ''}">
+            <input type="radio" name="accountType" value="${v}" ${f.accountType === v ? 'checked' : ''}>
+            <span>${v === 'residential' ? 'Home' : 'Business'}</span></label>`).join('')}
+        </div>
+        <small>${esc(pack.policy.residentialOnlyReason)}</small>
+      </fieldset>` : ''}
+  </div>`;
 }
 
-function stepResult(pack: RulesPack, e: Entitlement): string {
+function stepExtras(pack: RulesPack): string {
+  const f = state.facts;
+  const rows = f.outOfPocket.map((c, i) => `<div class="cost">
+    <input type="text" data-cost-desc="${i}" value="${esc(c.description)}" placeholder="Taxi to the shop">
+    <div class="money-input"><span>£</span>
+      <input type="number" min="0" step="0.01" data-cost-amt="${i}" value="${c.amountPence ? (c.amountPence / 100).toFixed(2) : ''}" placeholder="0.00"></div>
+    <button class="btn tiny ghost" data-remove-cost="${i}">Remove</button>
+  </div>`).join('');
+
   return `<section class="card">
-    <h2>What you are owed</h2>
-    <p class="lede">Every line below is a rate from the rules pack multiplied by days or
-    occurrences you confirmed. Nothing here was estimated.</p>
-    ${renderEntitlement(e, pack)}
-    ${nav('details', e.eligible && e.total > 0 ? { step: 'letter', label: 'Write my letter' } : null)}
-    ${!e.eligible || e.total === 0 ? `<div class="nav"><button class="btn ghost" data-go="details">Back</button></div>` : ''}
+    <h2>What else did it cost you?</h2>
+    <p class="lede">Money you actually spent because of the problem. This is the part most likely
+    to be paid — and the part they are most likely to want receipts for.</p>
+
+    <div class="costs">${rows || '<p class="empty">Nothing added. Skip this if there was nothing.</p>'}</div>
+    <button class="btn small" id="addCost">Add a cost</button>
+
+    <div class="block">
+      <h3>Reference numbers</h3>
+      <label class="field">
+        <input type="text" id="refs" value="${esc(f.referenceNumbers.join(', '))}" placeholder="CUR-77120, CASE-9912">
+        <small>Separate them with commas. Copy them exactly — we will not tidy them up.</small>
+      </label>
+    </div>
+
+    ${regulatedBlock(pack)}
+
+    ${nav('time', { step: 'figure', label: 'Set my figure' })}
   </section>`;
 }
 
 /* ------------------------------------------------------------------ */
-/* Step 5 — the letter                                                 */
+/* Step 4 — pick the rate, see the figure                              */
 /* ------------------------------------------------------------------ */
 
-function stepLetter(pack: RulesPack, facts: CaseFacts, e: Entitlement): string {
-  const letter = buildLetter({
-    facts,
-    entitlement: e,
-    pack,
-    senderName: state.senderName.trim() || '[your name]',
-    accountNumber: state.accountNumber.trim() || null
-  });
+function requestLines(claim: Claim, which: 'time' | 'costs'): string {
+  const part = claim[which];
+  if (part.lines.length === 0) return '';
+  return `<ul class="lines">${part.lines.map((l) => `<li>
+    <div class="line-head"><span class="line-label">${esc(l.basis.split('.')[0] ?? l.basis)}</span>
+      <span class="line-amount">${esc(formatGbp(l.amount))}</span></div>
+    <p class="line-basis">${esc(l.basis)}</p></li>`).join('')}</ul>`;
+}
+
+function stepFigure(pack: RulesPack, facts: CaseFacts, claim: Claim): string {
+  const minutes = totalMinutes(facts.timeEvents);
+  const rate = facts.hourlyRatePence;
+
+  const presets = RATE_PRESETS.map((p) => `<label class="choice ${rate === p.pence ? 'on' : ''}">
+    <input type="radio" name="rate" value="${p.pence}" ${rate === p.pence ? 'checked' : ''}>
+    <span>${esc(p.label)}/hr</span></label>`).join('');
+
+  const sections: string[] = [];
+
+  if (claim.entitlement.eligible && claim.entitlement.lines.length > 0) {
+    sections.push(`<div class="part payable">
+      <div class="part-head"><h3>Owed under a published scheme</h3>
+        <span class="part-total">${esc(formatGbp(claim.entitlement.total))}</span></div>
+      <p class="standing">Payable. Fixed rates, and it should already have been credited to your bill.</p>
+      <ul class="lines">${claim.entitlement.lines.map((l) => {
+        const rule = (pack.rules as Record<string, { label: string; provision: string }>)[l.rule];
+        return `<li><div class="line-head"><span class="line-label">${esc(rule?.label ?? l.rule)}</span>
+          <span class="line-amount">${esc(formatGbp(l.amount))}</span></div>
+          <p class="line-basis">${esc(l.basis)}</p>
+          <p class="line-rule"><code>${esc(l.rule)}</code> · ${esc(rule?.provision ?? '')}</p></li>`;
+      }).join('')}</ul></div>`);
+  } else if (claim.entitlement.ineligibleReason && facts.providerSlug) {
+    sections.push(`<div class="part"><div class="part-head"><h3>Published-rate compensation</h3></div>
+      <p class="standing">${esc(claim.entitlement.ineligibleReason)}</p></div>`);
+  }
+
+  if (claim.costs.total > 0) {
+    sections.push(`<div class="part"><div class="part-head"><h3>Costs you paid out</h3>
+      <span class="part-total">${esc(formatGbp(claim.costs.total))}</span></div>
+      <p class="standing">${esc(claim.costs.note)}</p>
+      ${requestLines(claim, 'costs')}</div>`);
+  }
+
+  if (claim.time.total > 0) {
+    sections.push(`<div class="part requested"><div class="part-head"><h3>Your time</h3>
+      <span class="part-total">${esc(formatGbp(claim.time.total))}</span></div>
+      <p class="standing">${esc(claim.time.note)}</p>
+      ${requestLines(claim, 'time')}</div>`);
+  }
 
   return `<section class="card">
-    <h2>Your letter</h2>
-    <p class="lede">You send this yourself, from your own email or in the post. We never contact
-    your provider for you, and we take nothing out of whatever you get back.</p>
+    <h2>Pick your figure</h2>
+    ${minutes > 0
+      ? `<p class="lede">You logged ${esc(formatDuration(minutes))}. What is an hour of your time worth?
+         This is your call — there is no published rate for it, which is exactly why you get to set it.</p>`
+      : `<p class="lede">You have not logged any time yet, so there is nothing to price.
+         <button class="btn tiny ghost" data-go="time">Go back and add it</button></p>`}
+
+    ${minutes > 0 ? `<fieldset class="field">
+      <legend>Your hourly rate</legend>
+      <div class="choices">${presets}
+        <label class="choice custom ${rate && !RATE_PRESETS.some((p) => p.pence === rate) ? 'on' : ''}">
+          <span>£</span><input type="number" min="0" max="1000" step="1" id="customRate"
+            value="${rate && !RATE_PRESETS.some((p) => p.pence === rate) ? (rate / 100) : ''}" placeholder="other"></label>
+      </div>
+      <small>A company can decline this and be within its rights. It still matters: an ombudsman
+      looks at what the problem actually cost you, and this is how you show it.</small>
+    </fieldset>` : ''}
+
+    ${claim.grandTotal > 0 ? `<div class="total">
+      <span class="total-label">You are asking for</span>
+      <span class="total-figure">${esc(formatGbp(claim.grandTotal))}</span>
+      ${claim.entitlement.eligible && claim.entitlement.total > 0
+        ? `<span class="total-split">${esc(formatGbp(claim.entitlement.total))} of that is genuinely owed to you</span>`
+        : ''}
+    </div>` : ''}
+
+    ${sections.join('')}
+
+    ${claim.entitlement.caveats.length && claim.entitlement.eligible ? `<div class="caveats">
+      <h3>Things to know</h3><ul>${claim.entitlement.caveats.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>
+    </div>` : ''}
+
+    ${nav('extras', { step: 'documents', label: 'Write it up' }, claim.grandTotal > 0)}
+  </section>`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Step 5 — the documents                                              */
+/* ------------------------------------------------------------------ */
+
+function renderInvoiceHtml(doc: InvoiceDocument): string {
+  return `<div class="invoice" id="invoiceDoc">
+    <div class="inv-top">
+      <div><div class="inv-title">Invoice</div><div class="inv-num">${esc(doc.number)}</div></div>
+      <div class="inv-meta">
+        <div><span>Issued</span> ${esc(formatUk(doc.issuedOn))}</div>
+        <div><span>To</span> ${esc(doc.to)}</div>
+        <div><span>From</span> ${esc(doc.from.name)}</div>
+        ${doc.from.email ? `<div><span></span> ${esc(doc.from.email)}</div>` : ''}
+        ${doc.references.length ? `<div><span>Ref</span> ${esc(doc.references.join(', '))}</div>` : ''}
+      </div>
+    </div>
+    ${doc.sections.map((s) => `<div class="inv-section">
+      <div class="inv-section-head"><h4>${esc(s.title)}</h4><span>${esc(formatGbp(s.subtotal))}</span></div>
+      <p class="inv-standing">${esc(s.standing)}</p>
+      <table><tbody>${s.lines.map((l) => `<tr>
+        <td><strong>${esc(l.description)}</strong>${l.detail ? `<br><span>${esc(l.detail)}</span>` : ''}</td>
+        <td class="inv-amt">${esc(formatGbp(l.amount))}</td></tr>`).join('')}</tbody></table>
+    </div>`).join('')}
+    <div class="inv-total"><span>Total</span><strong>${esc(formatGbp(doc.total))}</strong></div>
+    <ul class="inv-terms">${doc.terms.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>
+  </div>`;
+}
+
+function stepDocuments(pack: RulesPack, facts: CaseFacts, claim: Claim): string {
+  const input = docInput(pack, facts, claim);
+  const email = buildEmail(input);
+  const invoice = buildInvoice(input);
+  const isRegulated = claim.entitlement.eligible && claim.entitlement.total > 0;
+
+  const tabs: Array<{ id: typeof docTab; label: string }> = [
+    { id: 'email', label: 'Email' },
+    { id: 'invoice', label: 'Invoice' },
+    ...(isRegulated ? [{ id: 'letter' as const, label: 'Formal letter' }] : [])
+  ];
+
+  let panel = '';
+  if (docTab === 'email') {
+    panel = `<label class="field"><span>Subject</span>
+        <input type="text" id="emailSubject" value="${esc(email.subject)}" readonly></label>
+      <pre id="emailBody" class="letter">${esc(email.body)}</pre>
+      <div class="letter-meta">${email.wordCount} words</div>
+      <div class="btn-row">
+        <button class="btn primary" id="copyEmail">Copy the email</button>
+        <button class="btn" id="openMail">Open in your mail app</button>
+      </div>`;
+  } else if (docTab === 'invoice') {
+    const canSave = !window.__NO_DOWNLOADS__ || downloadsApi !== null;
+    panel = `${renderInvoiceHtml(invoice)}
+      <div class="btn-row">
+        ${canSave ? '<button class="btn primary" id="savePdf">Save as PDF</button>' : ''}
+        <button class="btn ${canSave ? '' : 'primary'}" id="copyInvoice">Copy as text</button>
+      </div>
+      ${!canSave && downloadsResolved
+        ? '<p class="hint">Saving files is switched off where this page is hosted. Copy the invoice as text, or open the app from its own address to download the PDF.</p>'
+        : ''}
+      <pre id="invoiceText" class="visually-hidden">${esc(renderInvoiceText(invoice))}</pre>`;
+  } else {
+    const letter = buildLetter({
+      facts, entitlement: claim.entitlement, pack,
+      senderName: state.senderName.trim() || '[your name]',
+      accountNumber: state.accountNumber.trim() || null
+    });
+    panel = `<p class="hint">For the published-rate part only, if you would rather post it.</p>
+      <pre id="letterText" class="letter">${esc(letter.text)}</pre>
+      <div class="letter-meta">${letter.wordCount} words</div>
+      <div class="btn-row"><button class="btn primary" id="copyLetter">Copy the letter</button></div>`;
+  }
+
+  return `<section class="card">
+    <h2>Send it yourself</h2>
+    <p class="lede">You send this from your own email. We never contact the company for you, never
+    act as your representative, and take nothing out of whatever you get back.</p>
 
     <div class="row">
       <label class="field"><span>Your name</span>
         <input type="text" id="senderName" value="${esc(state.senderName)}" placeholder="As it appears on the account"></label>
-      <label class="field"><span>Account number (optional)</span>
-        <input type="text" id="accountNumber" value="${esc(state.accountNumber)}"></label>
+      <label class="field"><span>Your email</span>
+        <input type="email" id="senderEmail" value="${esc(state.senderEmail)}" placeholder="you@example.com"></label>
     </div>
+    <label class="field"><span>Account or order number (optional)</span>
+      <input type="text" id="accountNumber" value="${esc(state.accountNumber)}"></label>
 
-    <div class="letter-wrap">
-      <pre id="letterText" class="letter">${esc(letter.text)}</pre>
-      <div class="letter-meta">${letter.wordCount} words${letter.trimmed ? ' · shortened to stay under 400' : ''}</div>
-    </div>
+    <div class="tabs">${tabs.map((t) =>
+      `<button class="tab ${docTab === t.id ? 'on' : ''}" data-tab="${t.id}">${esc(t.label)}</button>`).join('')}</div>
+    <div class="panel">${panel}</div>
 
-    <div class="btn-row">
-      <button class="btn primary" id="copyLetter">Copy the letter</button>
-      ${window.__NO_DOWNLOADS__ ? '' : '<button class="btn" id="downloadLetter">Download as a text file</button>'}
-    </div>
-
-    ${nav('result', { step: 'clock', label: 'I have sent it' })}
+    ${nav('figure', { step: 'clock', label: 'I have sent it' })}
   </section>`;
 }
 
@@ -382,79 +521,84 @@ function stepLetter(pack: RulesPack, facts: CaseFacts, e: Entitlement): string {
 /* Step 6 — the clock                                                  */
 /* ------------------------------------------------------------------ */
 
-function stepClock(pack: RulesPack, facts: CaseFacts, e: Entitlement): string {
+function stepClock(pack: RulesPack, facts: CaseFacts, claim: Claim): string {
   const sent = state.letterSentDate;
   const route = escalationRoute(pack, facts.providerSlug);
-  const scheme: AdrScheme | null = route.scheme;
+  const weeks = pack.policy.complaintDeadlineWeeks;
 
   if (!sent) {
     return `<section class="card">
-      <h2>The 8-week clock</h2>
-      <p class="lede">Your provider gets ${pack.policy.complaintDeadlineWeeks} weeks. After that,
-      or the moment it sends you a deadlock letter, you can take it to an independent ombudsman.</p>
-      <label class="field"><span>What date did you send the letter?</span>
+      <h2>The ${weeks}-week clock</h2>
+      <p class="lede">They get ${weeks} weeks. After that, or the moment they tell you this is as
+      far as they will go, you can take it to an ombudsman.</p>
+      <label class="field"><span>What date did you send it?</span>
         <input type="date" id="letterSentDate" value="${esc(todayIso())}"></label>
       <button class="btn primary" id="startClock">Start the clock</button>
-      ${nav('letter', null)}
+      ${nav('documents', null)}
     </section>`;
   }
 
   const clock = caseClock(sent, pack);
   const stageCopy: Record<string, string> = {
-    waiting: `Give them time. We would chase on ${formatUk(clock.nudgeAt)} if you have heard nothing.`,
-    nudge_due: `It has been four weeks. Worth chasing — a short reply on the same email thread is enough.`,
-    escalation_due: `The ${pack.policy.complaintDeadlineWeeks} weeks are up. You can escalate now.`
+    waiting: `Give them time. Worth chasing on ${formatUk(clock.nudgeAt)} if you have heard nothing.`,
+    nudge_due: 'It has been four weeks. Worth chasing — a short reply on the same thread is enough.',
+    escalation_due: `The ${weeks} weeks are up. You can escalate now.`
   };
 
-  const summary = buildEscalationSummary({
-    facts,
-    record: buildCalculationRecord(facts, pack),
-    pack,
-    senderName: state.senderName.trim() || '[your name]',
-    letterSentDate: sent,
-    deadlockReceived: state.deadlockReceived
-  });
-
   const escalatable = clock.stage === 'escalation_due' || state.deadlockReceived;
+  const summary = escalatable
+    ? buildEscalationSummary({
+        facts, record: buildCalculationRecord(facts, pack), pack,
+        senderName: state.senderName.trim() || '[your name]',
+        letterSentDate: sent, deadlockReceived: state.deadlockReceived
+      }) + timeAddendum(claim)
+    : '';
 
   return `<section class="card">
-    <h2>The 8-week clock</h2>
-
+    <h2>The ${weeks}-week clock</h2>
     <div class="timeline">
-      ${[
-        { label: 'Letter sent', date: sent, done: true },
-        { label: 'Chase them', date: clock.nudgeAt, done: clock.stage !== 'waiting' },
-        { label: 'You can escalate', date: clock.escalateAt, done: clock.stage === 'escalation_due' }
+      ${[{ label: 'Sent', date: sent, done: true },
+         { label: 'Chase them', date: clock.nudgeAt, done: clock.stage !== 'waiting' },
+         { label: 'You can escalate', date: clock.escalateAt, done: clock.stage === 'escalation_due' }
       ].map((m) => `<div class="milestone ${m.done ? 'done' : ''}">
-        <span class="milestone-dot"></span>
-        <strong>${esc(m.label)}</strong>
-        <span>${esc(formatUk(m.date))}</span>
-      </div>`).join('')}
+        <span class="milestone-dot"></span><strong>${esc(m.label)}</strong>
+        <span>${esc(formatUk(m.date))}</span></div>`).join('')}
     </div>
-
     <p class="stage">${esc(stageCopy[clock.stage] ?? '')}</p>
 
-    <label class="check">
-      <input type="checkbox" id="deadlock" ${state.deadlockReceived ? 'checked' : ''}>
-      <span>They sent me a deadlock letter (you can escalate straight away)</span>
-    </label>
+    <label class="check"><input type="checkbox" id="deadlock" ${state.deadlockReceived ? 'checked' : ''}>
+      <span>They have told me this is their final answer (you can escalate straight away)</span></label>
 
     ${escalatable ? `<div class="block">
       <h3>Where this goes next</h3>
       <div class="notice ${route.verified ? '' : 'warn'}">
-        <strong>${esc(scheme ? scheme.name : 'Check your provider’s complaints code')}</strong>
-        <p>${esc(route.guidance)}</p>
-        ${scheme ? `<p><a href="${esc(scheme.applyUrl)}" target="_blank" rel="noopener">${esc(scheme.applyUrl)}</a>${scheme.phone ? ` · ${esc(scheme.phone)}` : ''}</p>` : ''}
+        <strong>${esc(route.scheme ? route.scheme.name : 'Find the right ombudsman')}</strong>
+        <p>${esc(route.available ? route.guidance : ombudsmanFallback(facts))}</p>
+        ${route.scheme ? `<p><a href="${esc(route.scheme.applyUrl)}" target="_blank" rel="noopener">${esc(route.scheme.applyUrl)}</a></p>` : ''}
       </div>
       <h3>Your escalation summary</h3>
       <pre id="summaryText" class="letter">${esc(summary)}</pre>
       <div class="btn-row"><button class="btn primary" id="copySummary">Copy the summary</button></div>
-    </div>` : `<p class="hint">The escalation summary appears here once the ${pack.policy.complaintDeadlineWeeks}
-      weeks are up, or as soon as you tick the deadlock box.</p>`}
+    </div>` : `<p class="hint">The escalation summary appears here once the ${weeks} weeks are up,
+      or as soon as you tick the box above.</p>`}
 
     <div class="btn-row"><button class="btn ghost" id="resetClock">Change the date I sent it</button></div>
-    ${nav('letter', null)}
+    ${nav('documents', null)}
   </section>`;
+}
+
+function ombudsmanFallback(facts: CaseFacts): string {
+  return `We do not hold an ombudsman for ${facts.brand.trim() || 'this company'}. Most sectors have ` +
+    `one, and the company's complaints policy has to name it — ask them directly which scheme they ` +
+    `belong to, and they must tell you. Where there is none, the small claims track is the route ` +
+    `for costs you actually incurred.`;
+}
+
+function timeAddendum(claim: Claim): string {
+  if (claim.time.total === 0) return '';
+  return `\n\nTime spent: ${formatGbp(claim.time.total)} requested at my own hourly rate. ` +
+    `I am not asserting a right to this figure; it is what the problem cost me in time, ` +
+    `which I understand is something you take into account.`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -462,26 +606,26 @@ function stepClock(pack: RulesPack, facts: CaseFacts, e: Entitlement): string {
 /* ------------------------------------------------------------------ */
 
 function render() {
-  const facts = factsWithIssues(state);
+  const facts = factsForCalculation(state);
   const pack = currentPack(facts);
-  const entitlement = calculateEntitlement(facts, pack);
+  const claim = buildClaim(facts, pack);
 
   let body = '';
   switch (state.step) {
-    case 'start': body = stepStart(pack); break;
-    case 'issue': body = stepIssue(pack); break;
-    case 'details': body = stepDetails(pack); break;
-    case 'result': body = stepResult(pack, entitlement); break;
-    case 'letter': body = stepLetter(pack, facts, entitlement); break;
-    case 'clock': body = stepClock(pack, facts, entitlement); break;
+    case 'company': body = stepCompany(pack); break;
+    case 'time': body = stepTime(); break;
+    case 'extras': body = stepExtras(pack); break;
+    case 'figure': body = stepFigure(pack, facts, claim); break;
+    case 'documents': body = stepDocuments(pack, facts, claim); break;
+    case 'clock': body = stepClock(pack, facts, claim); break;
   }
 
   root().innerHTML = `${progress()}${body}
     <footer class="foot">
-      <p>Rates: <code>${esc(pack.id)}</code> v<code>${esc(pack.version)}</code>,
+      <p>Published rates: <code>${esc(pack.id)}</code> v<code>${esc(pack.version)}</code>,
       in force from ${esc(formatUk(pack.effectiveFrom))}.</p>
-      <p>This is information, not legal advice. We are not a claims company: you send the
-      letter yourself, and we never take a cut of what you get back.</p>
+      <p>This is information, not legal advice. We are not a claims company: you send everything
+      yourself, and we never take a cut of what you get back.</p>
       <button class="btn tiny ghost" id="wipe">Erase everything</button>
     </footer>`;
 
@@ -501,19 +645,82 @@ function dateValue(el: HTMLInputElement): string | null {
   return v && isIsoDate(v) ? v : null;
 }
 
+/** Keeps the caret where it was when a text field re-renders the page. */
+function liveText(sel: string, apply: (s: AppState, value: string) => void) {
+  on<HTMLInputElement | HTMLTextAreaElement>(sel, 'input', (el) => {
+    apply(state, el.value);
+    saveState(state);
+  });
+  on<HTMLInputElement | HTMLTextAreaElement>(sel, 'change', () => render());
+}
+
 function wire() {
   on<HTMLButtonElement>('[data-go]', 'click', (el) => go(el.dataset['go'] as Step));
+  on<HTMLButtonElement>('[data-tab]', 'click', (el) => {
+    docTab = el.dataset['tab'] as typeof docTab;
+    render();
+  });
 
-  on<HTMLSelectElement>('#provider', 'change', (el) => setFact('providerSlug', el.value || null));
+  /* Step 1 */
+  liveText('#brand', (s, v) => {
+    s.facts.brand = v;
+    const pack = currentPack(s.facts);
+    s.facts.providerSlug = matchBrand(pack, v)?.slug ?? null;
+  });
+  liveText('#summary', (s, v) => { s.facts.summary = v; });
+
+  /* Step 2 — the time log */
+  on<HTMLButtonElement>('#addEvent', 'click', () =>
+    update((s) => {
+      s.facts.timeEvents.push({ date: todayIso(), minutes: 0, channel: 'phone', description: '' });
+    }));
+  on<HTMLButtonElement>('[data-remove-ev]', 'click', (el) =>
+    update((s) => { s.facts.timeEvents.splice(Number(el.dataset['removeEv']), 1); }));
+  on<HTMLInputElement>('[data-ev-date]', 'change', (el) =>
+    update((s) => {
+      const e = s.facts.timeEvents[Number(el.dataset['evDate'])];
+      if (e) e.date = dateValue(el);
+    }));
+  on<HTMLInputElement>('[data-ev-min]', 'change', (el) =>
+    update((s) => {
+      const e = s.facts.timeEvents[Number(el.dataset['evMin'])];
+      if (e) e.minutes = Math.max(0, Math.round(Number(el.value) || 0));
+    }));
+  on<HTMLSelectElement>('[data-ev-channel]', 'change', (el) =>
+    update((s) => {
+      const e = s.facts.timeEvents[Number(el.dataset['evChannel'])];
+      if (e) e.channel = el.value as TimeEvent['channel'];
+    }));
+  on<HTMLInputElement>('[data-ev-desc]', 'input', (el) => {
+    const e = state.facts.timeEvents[Number(el.dataset['evDesc'])];
+    if (e) { e.description = el.value; saveState(state); }
+  });
+
+  /* Step 3 — costs and references */
+  on<HTMLButtonElement>('#addCost', 'click', () =>
+    update((s) => { s.facts.outOfPocket.push({ description: '', amountPence: 0 }); }));
+  on<HTMLButtonElement>('[data-remove-cost]', 'click', (el) =>
+    update((s) => { s.facts.outOfPocket.splice(Number(el.dataset['removeCost']), 1); }));
+  on<HTMLInputElement>('[data-cost-desc]', 'input', (el) => {
+    const c = state.facts.outOfPocket[Number(el.dataset['costDesc'])];
+    if (c) { c.description = el.value; saveState(state); }
+  });
+  on<HTMLInputElement>('[data-cost-amt]', 'change', (el) =>
+    update((s) => {
+      const c = s.facts.outOfPocket[Number(el.dataset['costAmt'])];
+      if (c) c.amountPence = Math.max(0, Math.round((Number(el.value) || 0) * 100));
+    }));
+  on<HTMLInputElement>('#refs', 'change', (el) =>
+    setFact('referenceNumbers', el.value.split(',').map((r) => r.trim()).filter(Boolean)));
+
+  /* Step 3 — the regulated extras */
+  on<HTMLInputElement>('[data-reg]', 'change', (el) =>
+    update((s) => {
+      const key = el.dataset['reg'] as keyof AppState['regulatedIssues'];
+      s.regulatedIssues[key] = el.checked;
+    }));
   on<HTMLInputElement>('input[name="accountType"]', 'change', (el) =>
     setFact('accountType', el.value as CaseFacts['accountType']));
-
-  on<HTMLInputElement>('[data-issue]', 'change', (el) =>
-    update((s) => {
-      const key = el.dataset['issue'] as keyof AppState['issues'];
-      s.issues[key] = el.checked;
-    }));
-
   on<HTMLInputElement>('input[name="totalLoss"]', 'change', (el) =>
     setFact('totalLossConfirmed', el.value === 'yes'));
   on<HTMLInputElement>('#faultReportedDate', 'change', (el) => setFact('faultReportedDate', dateValue(el)));
@@ -521,12 +728,6 @@ function wire() {
   on<HTMLInputElement>('#promisedStartDate', 'change', (el) => setFact('promisedStartDate', dateValue(el)));
   on<HTMLInputElement>('#actualStartDate', 'change', (el) => setFact('actualStartDate', dateValue(el)));
   on<HTMLInputElement>('#bothServices', 'change', (el) => setFact('bothServicesAffected', el.checked));
-
-  on<HTMLInputElement>('#refs', 'change', (el) =>
-    setFact('referenceNumbers', el.value.split(',').map((r) => r.trim()).filter(Boolean)));
-  on<HTMLInputElement>('input[name="credited"]', 'change', (el) =>
-    setFact('alreadyCredited', el.value === 'unknown' ? null : el.value === 'yes'));
-
   on<HTMLButtonElement>('#addAppt', 'click', () =>
     update((s) => { s.facts.appointments.push({ date: todayIso(), kind: 'missed', noticeHours: null }); }));
   on<HTMLButtonElement>('[data-remove-appt]', 'click', (el) =>
@@ -539,10 +740,7 @@ function wire() {
   on<HTMLSelectElement>('[data-appt-kind]', 'change', (el) =>
     update((s) => {
       const a = s.facts.appointments[Number(el.dataset['apptKind'])];
-      if (a) {
-        a.kind = el.value as 'missed' | 'cancelled_short_notice';
-        if (a.kind === 'missed') a.noticeHours = null;
-      }
+      if (a) { a.kind = el.value as 'missed' | 'cancelled_short_notice'; if (a.kind === 'missed') a.noticeHours = null; }
     }));
   on<HTMLInputElement>('[data-appt-notice]', 'change', (el) =>
     update((s) => {
@@ -550,23 +748,29 @@ function wire() {
       if (a) a.noticeHours = el.value.trim() === '' ? null : Number(el.value);
     }));
 
-  on<HTMLInputElement>('#senderName', 'input', (el) => { state.senderName = el.value; saveState(state); });
-  on<HTMLInputElement>('#accountNumber', 'input', (el) => { state.accountNumber = el.value; saveState(state); });
-  on<HTMLInputElement>('#senderName', 'change', () => render());
-  on<HTMLInputElement>('#accountNumber', 'change', () => render());
-
-  on<HTMLButtonElement>('#copyLetter', 'click', (el) => copy('letterText', el, 'Letter copied'));
-  on<HTMLButtonElement>('#copySummary', 'click', (el) => copy('summaryText', el, 'Summary copied'));
-  on<HTMLButtonElement>('#downloadLetter', 'click', () => {
-    const text = document.getElementById('letterText')?.textContent ?? '';
-    const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'complaint-letter.txt';
-    a.click();
-    URL.revokeObjectURL(url);
+  /* Step 4 — the rate */
+  on<HTMLInputElement>('input[name="rate"]', 'change', (el) => setFact('hourlyRatePence', Number(el.value)));
+  on<HTMLInputElement>('#customRate', 'change', (el) => {
+    const pounds = Number(el.value);
+    setFact('hourlyRatePence', pounds > 0 ? Math.round(pounds * 100) : null);
   });
 
+  /* Step 5 — the documents */
+  liveText('#senderName', (s, v) => { s.senderName = v; });
+  liveText('#senderEmail', (s, v) => { s.senderEmail = v; });
+  liveText('#accountNumber', (s, v) => { s.accountNumber = v; });
+  on<HTMLButtonElement>('#copyEmail', 'click', (el) => copy('emailBody', el, 'Email copied'));
+  on<HTMLButtonElement>('#copyLetter', 'click', (el) => copy('letterText', el, 'Letter copied'));
+  on<HTMLButtonElement>('#copyInvoice', 'click', (el) => copy('invoiceText', el, 'Invoice copied'));
+  on<HTMLButtonElement>('#copySummary', 'click', (el) => copy('summaryText', el, 'Summary copied'));
+  on<HTMLButtonElement>('#openMail', 'click', () => {
+    const subject = (document.getElementById('emailSubject') as HTMLInputElement | null)?.value ?? '';
+    const body = document.getElementById('emailBody')?.textContent ?? '';
+    window.location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  });
+  on<HTMLButtonElement>('#savePdf', 'click', (el) => savePdf(el));
+
+  /* Step 6 — the clock */
   on<HTMLButtonElement>('#startClock', 'click', () => {
     const input = document.getElementById('letterSentDate') as HTMLInputElement | null;
     const value = input && isIsoDate(input.value) ? input.value : todayIso();
@@ -596,6 +800,158 @@ async function copy(elementId: string, button: HTMLButtonElement, done: string) 
 }
 
 /* ------------------------------------------------------------------ */
+/* PDF                                                                 */
+/* ------------------------------------------------------------------ */
+
+function drawInvoice(pdf: JsPdf, doc: InvoiceDocument): void {
+  const LEFT = 18, RIGHT = 192, WIDTH = RIGHT - LEFT;
+  let y = 24;
+
+  const pageBreak = (needed: number) => {
+    if (y + needed > 275) { pdf.addPage(); y = 24; }
+  };
+  const wrapped = (text: string, size: number, width = WIDTH) => {
+    pdf.setFontSize(size);
+    return pdf.splitTextToSize(text, width);
+  };
+
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(22);
+  pdf.setTextColor(20, 30, 26);
+  pdf.text('Invoice', LEFT, y);
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(10);
+  pdf.setTextColor(110, 118, 114);
+  pdf.text(doc.number, RIGHT, y, { align: 'right' });
+  y += 10;
+
+  pdf.setTextColor(40, 48, 44);
+  pdf.setFontSize(10);
+  const meta = [
+    `Issued: ${formatUk(doc.issuedOn)}`,
+    `To: ${doc.to}`,
+    `From: ${doc.from.name}${doc.from.email ? `, ${doc.from.email}` : ''}`,
+    ...(doc.references.length ? [`Reference: ${doc.references.join(', ')}`] : [])
+  ];
+  for (const row of meta) { pdf.text(row, LEFT, y); y += 5; }
+  y += 3;
+  pdf.setDrawColor(220, 220, 214);
+  pdf.line(LEFT, y, RIGHT, y);
+  y += 9;
+
+  for (const section of doc.sections) {
+    pageBreak(30);
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(12);
+    pdf.setTextColor(20, 30, 26);
+    pdf.text(section.title, LEFT, y);
+    pdf.text(formatGbp(section.subtotal), RIGHT, y, { align: 'right' });
+    y += 5;
+
+    pdf.setFont('helvetica', 'italic');
+    pdf.setTextColor(120, 128, 124);
+    for (const row of wrapped(section.standing, 8.5)) {
+      pageBreak(6);
+      pdf.text(row, LEFT, y);
+      y += 4;
+    }
+    y += 3;
+
+    pdf.setFont('helvetica', 'normal');
+    for (const line of section.lines) {
+      pageBreak(14);
+      pdf.setFontSize(10);
+      pdf.setTextColor(30, 38, 34);
+      pdf.setFont('helvetica', 'bold');
+      pdf.text(line.description, LEFT, y);
+      pdf.text(formatGbp(line.amount), RIGHT, y, { align: 'right' });
+      y += 4.5;
+      pdf.setFont('helvetica', 'normal');
+      pdf.setTextColor(110, 118, 114);
+      if (line.detail) {
+        for (const row of wrapped(line.detail, 8.5, WIDTH - 26)) {
+          pageBreak(6);
+          pdf.text(row, LEFT, y);
+          y += 4;
+        }
+      }
+      y += 3;
+    }
+    y += 4;
+  }
+
+  pageBreak(24);
+  pdf.setDrawColor(30, 38, 34);
+  pdf.line(LEFT, y, RIGHT, y);
+  y += 8;
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(14);
+  pdf.setTextColor(20, 30, 26);
+  pdf.text('Total', LEFT, y);
+  pdf.text(formatGbp(doc.total), RIGHT, y, { align: 'right' });
+  y += 12;
+
+  pdf.setFont('helvetica', 'normal');
+  pdf.setTextColor(110, 118, 114);
+  for (const term of doc.terms) {
+    for (const row of wrapped(`— ${term}`, 8.5)) {
+      pageBreak(6);
+      pdf.text(row, LEFT, y);
+      y += 4;
+    }
+    y += 2;
+  }
+}
+
+const DOWNLOAD_ERRORS: Record<string, string> = {
+  declined: 'Save cancelled',
+  too_large: 'The file is too large to save',
+  rate_limited: 'Too many saves at once — try again in a moment',
+  rejected_extension: 'PDFs cannot be saved here — copy as text instead',
+  extension_not_enabled: 'PDFs cannot be saved here — copy as text instead'
+};
+
+async function savePdf(button: HTMLButtonElement) {
+  const label = button.textContent;
+  const restore = (message: string, ms = 2500) => {
+    button.textContent = message;
+    setTimeout(() => { button.textContent = label; }, ms);
+  };
+
+  const ctor = window.jspdf?.jsPDF;
+  if (!ctor) {
+    restore('PDF library did not load — copy as text instead', 3500);
+    return;
+  }
+
+  const facts = factsForCalculation(state);
+  const pack = currentPack(facts);
+  const doc = buildInvoice(docInput(pack, facts, buildClaim(facts, pack)));
+  const pdf = new ctor({ unit: 'mm', format: 'a4' });
+  drawInvoice(pdf, doc);
+  const filename = `invoice-${doc.number}.pdf`;
+
+  if (!window.__NO_DOWNLOADS__) {
+    pdf.save(filename);
+    restore('Saved');
+    return;
+  }
+
+  if (!downloadsApi) {
+    restore('Saving is not available here — copy as text instead', 3500);
+    return;
+  }
+
+  try {
+    await downloadsApi.save({ filename, data: pdf.output('blob') as Blob });
+    restore('Saved');
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code ?? '';
+    restore(DOWNLOAD_ERRORS[code] ?? 'Could not save — copy as text instead', 3500);
+  }
+}
+
+/* ------------------------------------------------------------------ */
 
 async function boot() {
   try {
@@ -603,12 +959,28 @@ async function boot() {
     if (packs.length === 0) throw new Error('no rules packs');
   } catch {
     root().innerHTML = `<section class="card"><h2>Rates unavailable</h2>
-      <p class="lede">The rules pack could not be loaded, so nothing can be calculated.
-      Rates live in <code>/rules</code> as versioned JSON — reload once it is reachable.</p></section>`;
+      <p class="lede">The rules pack could not be loaded, so the published-rate part cannot be
+      calculated. Rates live in <code>/rules</code> as versioned JSON — reload once it is reachable.</p></section>`;
     return;
   }
   state = loadState();
   render();
+
+  // The host mediates file saves where the page cannot download directly. It
+  // answers late, or never, so the page renders first and the save button
+  // appears only once we know it can do something.
+  if (window.__NO_DOWNLOADS__ && window.claude?.use) {
+    void window.claude
+      .use('downloads')
+      .then((api) => { downloadsApi = (api as DownloadsApi) ?? null; })
+      .catch(() => { downloadsApi = null; })
+      .finally(() => {
+        downloadsResolved = true;
+        if (state.step === 'documents') render();
+      });
+  } else {
+    downloadsResolved = true;
+  }
 }
 
 boot();

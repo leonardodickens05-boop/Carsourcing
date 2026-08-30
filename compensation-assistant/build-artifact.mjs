@@ -12,7 +12,9 @@ const js = fs.readFileSync('app.js', 'utf8');
 const index = JSON.parse(fs.readFileSync('rules/index.json', 'utf8'));
 const packs = index.packs.map((p) => JSON.parse(fs.readFileSync(path.join('rules', p.file), 'utf8')));
 
-const html = `<title>Owed</title>
+const jspdf = fs.readFileSync(process.env.JSPDF_PATH ?? 'vendor/jspdf.umd.min.js', 'utf8');
+
+const html = `<title>Timesink</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,400;6..72,500&family=Public+Sans:wght@400;500;600;650&display=swap">
@@ -22,8 +24,8 @@ ${css}
 
 <header class="masthead">
   <div class="wrap">
-    <div class="brand"><span class="mark">£</span> Owed</div>
-    <p class="strap">Unpaid broadband compensation, worked out properly</p>
+    <div class="brand"><span class="mark">£</span> Timesink</div>
+    <p class="strap">Bill them for the time they wasted</p>
   </div>
 </header>
 
@@ -31,6 +33,7 @@ ${css}
   <div id="app"><p class="loading">Loading the current rates…</p></div>
 </main>
 
+<script>${jspdf}</script>
 <script>window.__NO_DOWNLOADS__ = true;
 window.__RULES_PACKS__ = ${JSON.stringify(packs)};</script>
 <script>

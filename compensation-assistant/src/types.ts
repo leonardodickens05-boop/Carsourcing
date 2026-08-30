@@ -38,9 +38,34 @@ export type Appointment = {
   noticeHours: number | null;
 };
 
+/** One stretch of the user's time that the company consumed. */
+export type TimeEvent = {
+  date: string | null;
+  minutes: number;
+  channel: 'phone' | 'chat' | 'email' | 'in_person' | 'other';
+  description: string;
+};
+
+/** Money the user actually spent because of the problem. Receipts exist for these. */
+export type OutOfPocketCost = {
+  description: string;
+  amountPence: number;
+};
+
 export type CaseFacts = {
+  /** What the user typed. Any company, not just a telecoms provider. */
+  brand: string;
+  /** Set only when `brand` resolves to a compensation-scheme member. */
   providerSlug: string | null;
   accountType: 'residential' | 'business' | null;
+
+  /** What happened, in the user's own words. Never used to derive a figure. */
+  summary: string;
+  /** Every call, chat and email the problem cost the user. */
+  timeEvents: TimeEvent[];
+  /** What the user decided their time is worth. Their choice, not a published rate. */
+  hourlyRatePence: number | null;
+  outOfPocket: OutOfPocketCost[];
 
   /** Was there a total loss of service (no service at all), as opposed to slow or intermittent? */
   totalLossConfirmed: boolean | null;
@@ -78,6 +103,36 @@ export type Entitlement = {
   caveats: string[];
   eligible: boolean;
   ineligibleReason?: string;
+};
+
+/* ------------------------------------------------------------------ */
+/* The two kinds of money, kept apart on purpose                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A figure the user is asking for rather than one they are owed.
+ *
+ * There is no rule entitling anyone to bill a company for their own time, so
+ * this is never presented as an entitlement. `standing` says so in the output
+ * itself, and every document that prints it prints that alongside.
+ */
+export type RequestedAmount = {
+  total: number;
+  lines: Array<{ rule: string; basis: string; minutes?: number; amount: number }>;
+  standing: 'requested_not_owed' | 'reimbursement_requested';
+  note: string;
+};
+
+/** Everything the case comes to, with each part's standing attached. */
+export type Claim = {
+  /** Traces to a published rate. Enforceable. May be ineligible. */
+  entitlement: Entitlement;
+  /** The user's own hourly rate applied to logged time. Not enforceable. */
+  time: RequestedAmount;
+  /** Money actually spent. Recoverable in principle, with receipts. */
+  costs: RequestedAmount;
+  /** Entitlement + time + costs. */
+  grandTotal: number;
 };
 
 /* ------------------------------------------------------------------ */

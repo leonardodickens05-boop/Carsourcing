@@ -45,7 +45,7 @@ function assemble(input: LetterInput, includeOptional: boolean): string {
   const { facts, entitlement, pack, senderName } = input;
   const today = input.today ?? todayIso();
   const provider = findProvider(pack, facts.providerSlug);
-  const providerName = provider?.name ?? 'my provider';
+  const providerName = provider?.name ?? facts.brand.trim() ?? 'my provider';
   const adr = provider?.adrScheme ? pack.adrSchemes[provider.adrScheme] : undefined;
   const weeks = pack.policy.complaintDeadlineWeeks;
 

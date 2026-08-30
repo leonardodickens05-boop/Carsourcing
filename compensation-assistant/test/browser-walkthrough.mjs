@@ -30,70 +30,91 @@ const shot = (n) => (SHOTS ? page.screenshot({ path: `${SHOTS}/${n}.png`, fullPa
 if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
 
 await page.goto('http://localhost:4321/');
-await page.waitForSelector('#provider', { timeout: 5000 });
-await shot('1-start');
+await page.waitForSelector('#brand', { timeout: 5000 });
+await shot('1-company');
 
-// --- AC2: non-member provider
-await page.selectOption('#provider', '__other__');
-console.log('AC2 non-member notice:', (await page.locator('.notice.warn strong').first().textContent()).slice(0, 60));
+// --- any brand at all, not just a telecoms provider
+await page.fill('#brand', 'Currys');
+await page.dispatchEvent('#brand', 'change');
+await page.fill('#summary', 'My oven arrived broken and three replacement deliveries were cancelled on the day.');
+await page.dispatchEvent('#summary', 'change');
+console.log('unmatched brand notice:', (await page.locator('.notice.quiet p').first().textContent()).trim().slice(0, 70));
 
-// --- AC3: business account
-await page.selectOption('#provider', 'sky');
-await page.check('input[name="accountType"][value="business"]');
-console.log('AC3 business notice:', (await page.locator('.notice.warn strong').first().textContent()).slice(0, 60));
-console.log('AC3 continue disabled:', await page.locator('.btn.primary').isDisabled());
-await shot('2-business-refused');
+// a scheme member is recognised and adds the regulated layer
+await page.fill('#brand', 'BT');
+await page.dispatchEvent('#brand', 'change');
+console.log('matched brand notice:', (await page.locator('.notice.accent strong').textContent()));
+await shot('2-company-matched');
 
-// --- happy path
-await page.check('input[name="accountType"][value="residential"]');
-await page.click('[data-go="issue"]');
-await page.waitForSelector('.tiles');
-await page.check('[data-issue="lossOfService"]');
-await page.check('[data-issue="missedAppointment"]');
-await shot('3-issues');
-await page.click('[data-go="details"]');
+await page.click('[data-go="time"]');
+await page.waitForSelector('#addEvent');
+const calls = [['2026-05-11', 45, 'Held 25 minutes, then cut off'], ['2026-05-14', 70, 'Promised a callback that never came'], ['2026-05-19', 35, 'Explained the whole thing again']];
+for (let i = 0; i < calls.length; i++) {
+  await page.click('#addEvent');
+  await page.fill(`[data-ev-date="${i}"]`, calls[i][0]); await page.dispatchEvent(`[data-ev-date="${i}"]`, 'change');
+  await page.fill(`[data-ev-min="${i}"]`, String(calls[i][1])); await page.dispatchEvent(`[data-ev-min="${i}"]`, 'change');
+  await page.fill(`[data-ev-desc="${i}"]`, calls[i][2]);
+}
+await page.waitForSelector('.tally');
+console.log('time tally:', (await page.locator('.tally').textContent()).replace(/\s+/g, ' ').trim());
+await shot('3-time');
 
-await page.waitForSelector('input[name="totalLoss"]');
+await page.click('[data-go="extras"]');
+await page.waitForSelector('#addCost');
+await page.click('#addCost');
+await page.fill('[data-cost-desc="0"]', 'Mobile data while the broadband was down');
+await page.fill('[data-cost-amt="0"]', '18.50'); await page.dispatchEvent('[data-cost-amt="0"]', 'change');
+await page.fill('#refs', 'BT-4471209'); await page.dispatchEvent('#refs', 'change');
+// the regulated layer, because BT is in the scheme
+await page.check('[data-reg="lossOfService"]');
 await page.check('input[name="totalLoss"][value="yes"]');
-await page.fill('#faultReportedDate', '2026-05-11');
-await page.dispatchEvent('#faultReportedDate', 'change');
-await page.fill('#serviceRestoredDate', '2026-05-15');
-await page.dispatchEvent('#serviceRestoredDate', 'change');
-await page.click('#addAppt');
-await page.fill('[data-appt-date="0"]', '2026-05-13');
-await page.dispatchEvent('[data-appt-date="0"]', 'change');
-await page.fill('#refs', 'SKY-8871234, CR-99201');
-await page.dispatchEvent('#refs', 'change');
-await shot('4-details');
+await page.fill('#faultReportedDate', '2026-05-11'); await page.dispatchEvent('#faultReportedDate', 'change');
+await page.fill('#serviceRestoredDate', '2026-05-15'); await page.dispatchEvent('#serviceRestoredDate', 'change');
+await page.check('input[name="accountType"][value="residential"]');
+await shot('4-extras');
 
-await page.click('[data-go="result"]');
+await page.click('[data-go="figure"]');
+await page.waitForSelector('input[name="rate"]');
+await page.check('input[name="rate"][value="2500"]');
 await page.waitForSelector('.total-figure');
-const total = await page.locator('.total-figure').textContent();
-const lineCount = await page.locator('.lines li').count();
-const rules = await page.locator('.line-rule code').allTextContents();
-console.log('AC1 total:', total, '| lines:', lineCount, '| rules:', rules.join(','));
-await shot('5-result');
+console.log('grand total:', await page.locator('.total-figure').textContent());
+console.log('split note:', await page.locator('.total-split').textContent());
+for (const part of await page.locator('.part').all()) {
+  const h = await part.locator('h3').textContent();
+  const t = await part.locator('.part-total').textContent().catch(() => '—');
+  console.log(`  part: ${h} = ${t}`);
+}
+await shot('5-figure');
 
-await page.click('[data-go="letter"]');
-await page.waitForSelector('#letterText');
-await page.fill('#senderName', 'A. Customer');
-await page.dispatchEvent('#senderName', 'change');
-await page.waitForTimeout(200);
-const letter = await page.locator('#letterText').textContent();
-console.log('--- LETTER ---'); console.log(letter); console.log('--- words:', await page.locator('.letter-meta').textContent());
-await shot('6-letter');
+await page.click('[data-go="documents"]');
+await page.waitForSelector('#emailBody');
+await page.fill('#senderName', 'A. Customer'); await page.dispatchEvent('#senderName', 'change');
+await page.fill('#senderEmail', 'a.customer@example.com'); await page.dispatchEvent('#senderEmail', 'change');
+await page.waitForTimeout(150);
+console.log('--- EMAIL ---');
+console.log(await page.locator('#emailBody').textContent());
+await shot('6-email');
+
+await page.click('[data-tab="invoice"]');
+await page.waitForSelector('.invoice');
+console.log('--- INVOICE SECTIONS ---');
+for (const s of await page.locator('.inv-section').all()) {
+  console.log(' ', (await s.locator('h4').textContent()), '=', (await s.locator('.inv-section-head span').textContent()));
+  console.log('    standing:', (await s.locator('.inv-standing').textContent()).slice(0, 90));
+}
+console.log('invoice total:', await page.locator('.inv-total strong').textContent());
+await shot('7-invoice');
+
+console.log('tabs available:', await page.locator('.tab').allTextContents());
 
 await page.click('[data-go="clock"]');
 await page.waitForSelector('#letterSentDate');
 await page.fill('#letterSentDate', '2026-06-01');
 await page.click('#startClock');
 await page.waitForSelector('.timeline');
-await shot('7-clock');
 await page.check('#deadlock');
 await page.waitForSelector('#summaryText');
-console.log('--- ESCALATION ---');
-console.log((await page.locator('#summaryText').textContent()));
-await shot('8-escalation');
+await shot('8-clock');
 
 console.log('\nPAGE ERRORS:', errors.length ? errors : 'none');
 await browser.close();

@@ -20,8 +20,13 @@ export type Gap = {
 
 export function emptyCaseFacts(): CaseFacts {
   return {
+    brand: '',
     providerSlug: null,
     accountType: null,
+    summary: '',
+    timeEvents: [],
+    hourlyRatePence: null,
+    outOfPocket: [],
     totalLossConfirmed: null,
     faultReportedDate: null,
     serviceRestoredDate: null,
@@ -44,6 +49,7 @@ export function toCaseFacts(extracted: ExtractedFacts, pack: RulesPack): CaseFac
   const provider = findProvider(pack, extracted.provider);
   return {
     ...emptyCaseFacts(),
+    brand: extracted.provider ?? '',
     providerSlug: provider ? provider.slug : null,
     accountType: extracted.accountType,
     // Deliberately null: "total loss" is a question only the user can answer,
@@ -65,21 +71,31 @@ export function toCaseFacts(extracted: ExtractedFacts, pack: RulesPack): CaseFac
 export function findGaps(facts: CaseFacts, extracted?: ExtractedFacts | null): Gap[] {
   const gaps: Gap[] = [];
 
-  if (!facts.providerSlug) {
+  if (!facts.brand.trim()) {
     gaps.push({
-      field: 'providerSlug',
-      question: 'Who is your broadband or landline provider?',
-      why: 'The scheme only covers providers that signed up to it.',
+      field: 'brand',
+      question: 'Which company was this?',
+      why: 'Every document we write has to be addressed to someone.',
       blocking: true
     });
   }
 
-  if (facts.accountType === null) {
+  // Only worth asking once the brand is one the compensation scheme covers.
+  if (facts.providerSlug && facts.accountType === null) {
     gaps.push({
       field: 'accountType',
       question: 'Is this a residential account or a business account?',
       why: 'The automatic compensation scheme covers residential customers only.',
-      blocking: true
+      blocking: false
+    });
+  }
+
+  if (facts.timeEvents.length === 0) {
+    gaps.push({
+      field: 'timeEvents',
+      question: 'How long did you spend on the phone, and on how many separate occasions?',
+      why: 'The time log is what the invoice is built from.',
+      blocking: false
     });
   }
 

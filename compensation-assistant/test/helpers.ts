@@ -15,6 +15,7 @@ export function loadPack(file = 'ofcom-uk-telecoms.2026-04-01.json'): RulesPack 
 export function facts(overrides: Partial<CaseFacts> = {}): CaseFacts {
   return {
     ...emptyCaseFacts(),
+    brand: 'BT',
     providerSlug: 'bt',
     accountType: 'residential',
     ...overrides

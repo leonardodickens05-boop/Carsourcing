@@ -67,10 +67,17 @@ describe('gap filling', () => {
     assert.equal(calculateEntitlement(caseFacts, pack, { asOf: '2026-06-01' }).total, 0);
   });
 
-  test('a missing provider or account type blocks the calculation', () => {
+  test('only the company name is blocking — any brand is allowed through', () => {
     const gaps = findGaps(toCaseFacts(parseExtractedFacts({}), pack));
-    const blocking = gaps.filter((g) => g.blocking).map((g) => g.field);
-    assert.deepEqual(blocking.sort(), ['accountType', 'providerSlug']);
+    assert.deepEqual(gaps.filter((g) => g.blocking).map((g) => g.field), ['brand']);
+  });
+
+  test('account type is only asked about once the brand is in the scheme', () => {
+    const outside = findGaps({ ...toCaseFacts(parseExtractedFacts({}), pack), brand: 'Currys' });
+    assert.ok(!outside.some((g) => g.field === 'accountType'));
+
+    const inside = findGaps(toCaseFacts(parseExtractedFacts({ provider: 'bt' }), pack));
+    assert.ok(inside.some((g) => g.field === 'accountType'));
   });
 
   test('an unreported outage prompts for the report date', () => {
